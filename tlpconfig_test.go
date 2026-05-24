@@ -7,9 +7,10 @@ import (
 	"testing"
 )
 
+// BasicConfig uses float64 for all number types to match TulipScript's number type.
 type BasicConfig struct {
 	Host    string  `tlpc:"host"`
-	Port    int     `tlpc:"port"`
+	Port    float64 `tlpc:"port"`
 	Enabled bool    `tlpc:"enabled"`
 	Version float64 `tlpc:"version"`
 }
@@ -31,8 +32,8 @@ func TestUnmarshalBasicTypes(t *testing.T) {
 	if config.Host != "localhost" {
 		t.Errorf("Host = %q, want %q", config.Host, "localhost")
 	}
-	if config.Port != 8080 {
-		t.Errorf("Port = %d, want %d", config.Port, 8080)
+	if config.Port != 8080.0 {
+		t.Errorf("Port = %f, want %f", config.Port, 8080.0)
 	}
 	if config.Enabled != true {
 		t.Errorf("Enabled = %v, want %v", config.Enabled, true)
@@ -42,32 +43,157 @@ func TestUnmarshalBasicTypes(t *testing.T) {
 	}
 }
 
+func TestUnmarshalNullableTypes(t *testing.T) {
+	input := []byte(`
+		const name = null;
+		const port = 8080;
+		const enabled = null;
+	`)
+
+	type Config struct {
+		Name     *string  `tlpc:"name"`
+		Port     *float64 `tlpc:"port"`
+		Enabled  *bool    `tlpc:"enabled"`
+		Required  string   `tlpc:"required"`
+	}
+
+	var cfg Config
+	err := Unmarshal(input, &cfg)
+	if err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+
+	// Null values should be nil pointers
+	if cfg.Name != nil {
+		t.Errorf("Name should be nil, got %v", cfg.Name)
+	}
+	if cfg.Enabled != nil {
+		t.Errorf("Enabled should be nil, got %v", cfg.Enabled)
+	}
+
+	// Non-null values should be non-nil pointers
+	if cfg.Port == nil {
+		t.Errorf("Port should not be nil")
+	} else if *cfg.Port != 8080 {
+		t.Errorf("Port = %f, want %f", *cfg.Port, 8080.0)
+	}
+
+	// Missing required field should use zero value
+	if cfg.Required != "" {
+		t.Errorf("Required should be empty string, got %q", cfg.Required)
+	}
+}
+
+func TestUnmarshalStrictNumberType(t *testing.T) {
+	input := []byte(`const port = 8080;`)
+
+	// Using int field should fail with clear error
+	var cfg struct {
+		Port int `tlpc:"port"`
+	}
+
+	err := Unmarshal(input, &cfg)
+	if err == nil {
+		t.Fatal("expected error for int field, got nil")
+	}
+
+	// Verify the error message is helpful
+	errMsg := err.Error()
+	if !strings.Contains(errMsg, "float64") {
+		t.Errorf("error should mention float64: %s", errMsg)
+	}
+	if !strings.Contains(errMsg, "use float64 instead") {
+		t.Errorf("error should suggest using float64: %s", errMsg)
+	}
+}
+
+func TestUnmarshalNumberIntoFloat32(t *testing.T) {
+	input := []byte(`const value = 3.14;`)
+
+	var cfg struct {
+		Value float32 `tlpc:"value"`
+	}
+
+	err := Unmarshal(input, &cfg)
+	if err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+
+	if cfg.Value != 3.14 {
+		t.Errorf("Value = %f, want %f", cfg.Value, 3.14)
+	}
+}
+
+func TestUnmarshalNegativeNumbers(t *testing.T) {
+	input := []byte(`
+		const temp = -10.5;
+		const offset = -42;
+	`)
+
+	var cfg struct {
+		Temp    float64 `tlpc:"temp"`
+		Offset  float64 `tlpc:"offset"`
+	}
+
+	err := Unmarshal(input, &cfg)
+	if err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+
+	if cfg.Temp != -10.5 {
+		t.Errorf("Temp = %f, want %f", cfg.Temp, -10.5)
+	}
+	if cfg.Offset != -42 {
+		t.Errorf("Offset = %f, want %f", cfg.Offset, -42.0)
+	}
+}
+
+func TestUnmarshalWithSemicolons(t *testing.T) {
+	input := []byte(`
+		const host = "localhost";
+		const port = 8080;
+	`)
+
+	var cfg BasicConfig
+	err := Unmarshal(input, &cfg)
+	if err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+
+	if cfg.Host != "localhost" {
+		t.Errorf("Host = %q, want %q", cfg.Host, "localhost")
+	}
+	if cfg.Port != 8080 {
+		t.Errorf("Port = %f, want %f", cfg.Port, 8080.0)
+	}
+}
+
 func TestUnmarshalWithoutSemicolons(t *testing.T) {
 	input := []byte(`
 		const host = "localhost"
 		const port = 8080
 	`)
 
-	var config BasicConfig
-	err := Unmarshal(input, &config)
+	var cfg BasicConfig
+	err := Unmarshal(input, &cfg)
 	if err != nil {
 		t.Fatalf("Unmarshal failed: %v", err)
 	}
 
-	if config.Host != "localhost" {
-		t.Errorf("Host = %q, want %q", config.Host, "localhost")
+	if cfg.Host != "localhost" {
+		t.Errorf("Host = %q, want %q", cfg.Host, "localhost")
 	}
-	if config.Port != 8080 {
-		t.Errorf("Port = %d, want %d", config.Port, 8080)
+	if cfg.Port != 8080 {
+		t.Errorf("Port = %f, want %f", cfg.Port, 8080.0)
 	}
 }
 
 func TestUnmarshalArrays(t *testing.T) {
-	t.Run("int array", func(t *testing.T) {
+	t.Run("float64 array", func(t *testing.T) {
 		input := []byte(`const ports = [8080, 8081, 8082];`)
 
 		var cfg struct {
-			Ports []int `tlpc:"ports"`
+			Ports []float64 `tlpc:"ports"`
 		}
 
 		err := Unmarshal(input, &cfg)
@@ -79,10 +205,10 @@ func TestUnmarshalArrays(t *testing.T) {
 			t.Fatalf("Ports length = %d, want 3", len(cfg.Ports))
 		}
 
-		expected := []int{8080, 8081, 8082}
+		expected := []float64{8080, 8081, 8082}
 		for i, v := range expected {
 			if cfg.Ports[i] != v {
-				t.Errorf("Ports[%d] = %d, want %d", i, cfg.Ports[i], v)
+				t.Errorf("Ports[%d] = %f, want %f", i, cfg.Ports[i], v)
 			}
 		}
 	})
@@ -128,7 +254,7 @@ func TestUnmarshalArrays(t *testing.T) {
 		input := []byte(`const matrix = [[1, 2], [3, 4]];`)
 
 		var cfg struct {
-			Matrix [][]int `tlpc:"matrix"`
+			Matrix [][]float64 `tlpc:"matrix"`
 		}
 
 		err := Unmarshal(input, &cfg)
@@ -155,8 +281,8 @@ func TestUnmarshalNestedObjects(t *testing.T) {
 
 	var cfg struct {
 		Server struct {
-			Host string `tlpc:"host"`
-			Port int    `tlpc:"port"`
+			Host string  `tlpc:"host"`
+			Port float64 `tlpc:"port"`
 		} `tlpc:"server"`
 	}
 
@@ -169,7 +295,7 @@ func TestUnmarshalNestedObjects(t *testing.T) {
 		t.Errorf("Server.Host = %q, want %q", cfg.Server.Host, "localhost")
 	}
 	if cfg.Server.Port != 8080 {
-		t.Errorf("Server.Port = %d, want %d", cfg.Server.Port, 8080)
+		t.Errorf("Server.Port = %f, want %f", cfg.Server.Port, 8080.0)
 	}
 }
 
@@ -191,7 +317,7 @@ func TestUnmarshalDeeplyNestedObjects(t *testing.T) {
 	}
 	type ServerConfig struct {
 		Host string    `tlpc:"host"`
-		Port int       `tlpc:"port"`
+		Port float64   `tlpc:"port"`
 		TLS  TLSConfig `tlpc:"tls"`
 	}
 	type Config struct {
@@ -208,7 +334,7 @@ func TestUnmarshalDeeplyNestedObjects(t *testing.T) {
 		t.Errorf("Server.Host = %q", cfg.Server.Host)
 	}
 	if cfg.Server.Port != 8080 {
-		t.Errorf("Server.Port = %d", cfg.Server.Port)
+		t.Errorf("Server.Port = %f", cfg.Server.Port)
 	}
 	if !cfg.Server.TLS.Enabled {
 		t.Error("Server.TLS.Enabled should be true")
@@ -256,12 +382,33 @@ func TestUnmarshalNull(t *testing.T) {
 	}
 }
 
+func TestUnmarshalNullToNonPointer(t *testing.T) {
+	input := []byte(`const value = null;`)
+
+	var cfg struct {
+		Value string `tlpc:"value"`
+	}
+
+	err := Unmarshal(input, &cfg)
+	if err == nil {
+		t.Fatal("expected error for null assignment to non-pointer")
+	}
+
+	errMsg := err.Error()
+	if !strings.Contains(errMsg, "null") {
+		t.Errorf("error should mention null: %s", errMsg)
+	}
+	if !strings.Contains(errMsg, "pointer") {
+		t.Errorf("error should suggest using pointer: %s", errMsg)
+	}
+}
+
 func TestUnmarshalObjectWithArrayValue(t *testing.T) {
 	input := []byte(`
 		const config = {
 			server: {
 				host: "localhost",
-				features: ["auth", "logging"]
+				ports: [8080, 8081]
 			}
 		};
 	`)
@@ -269,8 +416,8 @@ func TestUnmarshalObjectWithArrayValue(t *testing.T) {
 	var cfg struct {
 		Config struct {
 			Server struct {
-				Host     string   `tlpc:"host"`
-				Features []string `tlpc:"features"`
+				Host  string    `tlpc:"host"`
+				Ports []float64 `tlpc:"ports"`
 			} `tlpc:"server"`
 		} `tlpc:"config"`
 	}
@@ -280,11 +427,11 @@ func TestUnmarshalObjectWithArrayValue(t *testing.T) {
 		t.Fatalf("Unmarshal failed: %v", err)
 	}
 
-	if len(cfg.Config.Server.Features) != 2 {
-		t.Fatalf("Features length = %d, want 2", len(cfg.Config.Server.Features))
+	if len(cfg.Config.Server.Ports) != 2 {
+		t.Fatalf("Ports length = %d, want 2", len(cfg.Config.Server.Ports))
 	}
-	if cfg.Config.Server.Features[0] != "auth" {
-		t.Errorf("Features[0] = %q, want %q", cfg.Config.Server.Features[0], "auth")
+	if cfg.Config.Server.Ports[0] != 8080 {
+		t.Errorf("Ports[0] = %f, want %f", cfg.Config.Server.Ports[0], 8080.0)
 	}
 }
 
@@ -292,7 +439,7 @@ func TestUnmarshalTypeMismatch(t *testing.T) {
 	input := []byte(`const port = "not a number";`)
 
 	var cfg struct {
-		Port int `tlpc:"port"`
+		Port float64 `tlpc:"port"`
 	}
 
 	err := Unmarshal(input, &cfg)
@@ -375,9 +522,9 @@ func TestMarshalPointer(t *testing.T) {
 
 func TestMarshalSlice(t *testing.T) {
 	cfg := struct {
-		Ports []int `tlpc:"ports"`
+		Ports []float64 `tlpc:"ports"`
 	}{
-		Ports: []int{8080, 8081, 8082},
+		Ports: []float64{8080, 8081, 8082},
 	}
 
 	output, err := Marshal(cfg)
@@ -393,8 +540,8 @@ func TestMarshalSlice(t *testing.T) {
 
 func TestMarshalNestedStruct(t *testing.T) {
 	type ServerConfig struct {
-		Host string `tlpc:"host"`
-		Port int    `tlpc:"port"`
+		Host string  `tlpc:"host"`
+		Port float64 `tlpc:"port"`
 	}
 	type Config struct {
 		Server ServerConfig `tlpc:"server"`
@@ -426,7 +573,7 @@ func TestMarshalNestedStruct(t *testing.T) {
 func TestMarshalMap(t *testing.T) {
 	cfg := map[string]any{
 		"host": "localhost",
-		"port": 8080,
+		"port": 8080.0,  // Use float64 literal
 	}
 
 	output, err := Marshal(cfg)
@@ -439,6 +586,22 @@ func TestMarshalMap(t *testing.T) {
 	}
 	if !strings.Contains(string(output), "const port = 8080") {
 		t.Errorf("expected port in output, got:\n%s", string(output))
+	}
+}
+
+func TestMarshalNullPointer(t *testing.T) {
+	cfg := struct {
+		Name *string `tlpc:"name"`
+	}{
+		Name: nil,
+	}
+
+	output, err := Marshal(cfg)
+	if err != nil {
+		t.Fatalf("Marshal nil pointer failed: %v", err)
+	}
+	if !strings.Contains(string(output), "const name = null;") {
+		t.Errorf("expected null output for nil pointer, got:\n%s", string(output))
 	}
 }
 
@@ -470,7 +633,7 @@ func TestRoundTripBasic(t *testing.T) {
 		t.Errorf("Host = %q, want %q", decoded.Host, original.Host)
 	}
 	if decoded.Port != original.Port {
-		t.Errorf("Port = %d, want %d", decoded.Port, original.Port)
+		t.Errorf("Port = %f, want %f", decoded.Port, original.Port)
 	}
 	if decoded.Enabled != original.Enabled {
 		t.Errorf("Enabled = %v, want %v", decoded.Enabled, original.Enabled)
@@ -482,10 +645,10 @@ func TestRoundTripBasic(t *testing.T) {
 
 func TestRoundTripWithArrays(t *testing.T) {
 	type Config struct {
-		Ports []int `tlpc:"ports"`
+		Ports []float64 `tlpc:"ports"`
 	}
 
-	original := Config{Ports: []int{8080, 8081, 8082}}
+	original := Config{Ports: []float64{8080, 8081, 8082}}
 
 	data, err := Marshal(original)
 	if err != nil {
@@ -504,8 +667,59 @@ func TestRoundTripWithArrays(t *testing.T) {
 
 	for i, v := range original.Ports {
 		if decoded.Ports[i] != v {
-			t.Errorf("Ports[%d] = %d, want %d", i, decoded.Ports[i], v)
+			t.Errorf("Ports[%d] = %f, want %f", i, decoded.Ports[i], v)
 		}
+	}
+}
+
+func TestRoundTripWithNull(t *testing.T) {
+	original := struct {
+		Name *string `tlpc:"name"`
+	}{
+		Name: nil,
+	}
+
+	data, err := Marshal(original)
+	if err != nil {
+		t.Fatalf("Marshal failed: %v", err)
+	}
+
+	var decoded struct {
+		Name *string `tlpc:"name"`
+	}
+	err = Unmarshal(data, &decoded)
+	if err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+	if decoded.Name != nil {
+		t.Errorf("Name should be nil, got %v", decoded.Name)
+	}
+}
+
+func TestRoundTripWithNonNullPointer(t *testing.T) {
+	name := "Alice"
+	original := struct {
+		Name *string `tlpc:"name"`
+	}{
+		Name: &name,
+	}
+
+	data, err := Marshal(original)
+	if err != nil {
+		t.Fatalf("Marshal failed: %v", err)
+	}
+
+	var decoded struct {
+		Name *string `tlpc:"name"`
+	}
+	err = Unmarshal(data, &decoded)
+	if err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+	if decoded.Name == nil {
+		t.Errorf("Name should not be nil")
+	} else if *decoded.Name != "Alice" {
+		t.Errorf("Name = %q, want %q", *decoded.Name, "Alice")
 	}
 }
 
@@ -516,8 +730,8 @@ func TestDecoder(t *testing.T) {
 	decoder := NewDecoder(strings.NewReader(input))
 
 	var cfg struct {
-		Host string `tlpc:"host"`
-		Port int    `tlpc:"port"`
+		Host string  `tlpc:"host"`
+		Port float64 `tlpc:"port"`
 	}
 
 	err := decoder.Decode(&cfg)
@@ -529,7 +743,7 @@ func TestDecoder(t *testing.T) {
 		t.Errorf("Host = %q, want localhost", cfg.Host)
 	}
 	if cfg.Port != 8080 {
-		t.Errorf("Port = %d, want 8080", cfg.Port)
+		t.Errorf("Port = %f, want %f", cfg.Port, 8080.0)
 	}
 }
 
@@ -569,8 +783,8 @@ func TestUnmarshalFile(t *testing.T) {
 	tmpfile.Close()
 
 	var cfg struct {
-		Host string `tlpc:"host"`
-		Port int    `tlpc:"port"`
+		Host string  `tlpc:"host"`
+		Port float64 `tlpc:"port"`
 	}
 
 	err = UnmarshalFile(tmpfile.Name(), &cfg)
@@ -582,7 +796,7 @@ func TestUnmarshalFile(t *testing.T) {
 		t.Errorf("Host = %q, want localhost", cfg.Host)
 	}
 	if cfg.Port != 8080 {
-		t.Errorf("Port = %d, want 8080", cfg.Port)
+		t.Errorf("Port = %f, want %f", cfg.Port, 8080.0)
 	}
 }
 
@@ -679,49 +893,18 @@ func TestUnmarshalOnlyComments(t *testing.T) {
 	}
 }
 
-func TestUnmarshalLargeInt(t *testing.T) {
-	input := []byte(`const big = 999999999999;`)
+func TestUnmarshalLargeFloat(t *testing.T) {
+	input := []byte(`const big = 999999999999.999;`)
 
 	var cfg struct {
-		Big int64 `tlpc:"big"`
+		Big float64 `tlpc:"big"`
 	}
 	err := Unmarshal(input, &cfg)
 	if err != nil {
-		t.Fatalf("large int failed: %v", err)
+		t.Fatalf("large float failed: %v", err)
 	}
-	if cfg.Big != 999999999999 {
-		t.Errorf("Big = %d, want 999999999999", cfg.Big)
-	}
-}
-
-func TestUnmarshalUintField(t *testing.T) {
-	input := []byte(`const port = 8080;`)
-
-	var cfg struct {
-		Port uint `tlpc:"port"`
-	}
-	err := Unmarshal(input, &cfg)
-	if err != nil {
-		t.Fatalf("uint field failed: %v", err)
-	}
-	if cfg.Port != 8080 {
-		t.Errorf("Port = %d, want 8080", cfg.Port)
-	}
-}
-
-func TestUnmarshalFloatString(t *testing.T) {
-	// "1.0" parsed into an int field should work via float fallback
-	input := []byte(`const count = 10.0;`)
-
-	var cfg struct {
-		Count int `tlpc:"count"`
-	}
-	err := Unmarshal(input, &cfg)
-	if err != nil {
-		t.Fatalf("float-to-int field failed: %v", err)
-	}
-	if cfg.Count != 10 {
-		t.Errorf("Count = %d, want 10", cfg.Count)
+	if cfg.Big != 999999999999.999 {
+		t.Errorf("Big = %f, want %f", cfg.Big, 999999999999.999)
 	}
 }
 
@@ -729,14 +912,14 @@ func TestUnmarshalScientificNotation(t *testing.T) {
 	input := []byte(`const large = 1e6;`)
 
 	var cfg struct {
-		Large int `tlpc:"large"`
+		Large float64 `tlpc:"large"`
 	}
 	err := Unmarshal(input, &cfg)
 	if err != nil {
 		t.Fatalf("scientific notation failed: %v", err)
 	}
 	if cfg.Large != 1000000 {
-		t.Errorf("Large = %d, want 1000000", cfg.Large)
+		t.Errorf("Large = %f, want %f", cfg.Large, 1000000.0)
 	}
 }
 
@@ -762,7 +945,7 @@ func TestUnmarshalArrayOverflowFixedArray(t *testing.T) {
 	input := []byte(`const items = [1, 2, 3, 4, 5];`)
 
 	var cfg struct {
-		Items [3]int `tlpc:"items"`
+		Items [3]float64 `tlpc:"items"`
 	}
 	err := Unmarshal(input, &cfg)
 	if err == nil {
@@ -778,8 +961,8 @@ func TestUnmarshalReturnStatement(t *testing.T) {
 	`)
 
 	var cfg struct {
-		Host string `tlpc:"host"`
-		Port int    `tlpc:"port"`
+		Host string  `tlpc:"host"`
+		Port float64 `tlpc:"port"`
 	}
 	err := Unmarshal(input, &cfg)
 	if err != nil {
@@ -789,7 +972,7 @@ func TestUnmarshalReturnStatement(t *testing.T) {
 		t.Errorf("Host = %q, want %q", cfg.Host, "example.com")
 	}
 	if cfg.Port != 443 {
-		t.Errorf("Port = %d, want 443", cfg.Port)
+		t.Errorf("Port = %f, want %f", cfg.Port, 443.0)
 	}
 }
 
@@ -800,7 +983,7 @@ func TestUnmarshalReturnNonObject(t *testing.T) {
 	`)
 
 	var cfg struct {
-		X int `tlpc:"x"`
+		X float64 `tlpc:"x"`
 	}
 	err := Unmarshal(input, &cfg)
 	if err == nil {
@@ -845,7 +1028,7 @@ func TestUnmarshalStructEmbedding(t *testing.T) {
 	}
 	type Outer struct {
 		Inner
-		Port int `tlpc:"port"`
+		Port float64 `tlpc:"port"`
 	}
 
 	input := []byte(`
@@ -862,46 +1045,152 @@ func TestUnmarshalStructEmbedding(t *testing.T) {
 		t.Errorf("Host = %q, want %q", cfg.Host, "localhost")
 	}
 	if cfg.Port != 8080 {
-		t.Errorf("Port = %d, want 8080", cfg.Port)
+		t.Errorf("Port = %f, want %f", cfg.Port, 8080.0)
 	}
 }
 
-func TestMarshalNilPointer(t *testing.T) {
-	cfg := struct {
-		Name *string `tlpc:"name"`
-	}{
-		Name: nil,
-	}
+func TestUnmarshalNegativeNumber(t *testing.T) {
+	input := []byte(`const temp = -10.5;`)
 
-	output, err := Marshal(cfg)
-	if err != nil {
-		t.Fatalf("Marshal nil pointer failed: %v", err)
+	var cfg struct {
+		Temp float64 `tlpc:"temp"`
 	}
-	if !strings.Contains(string(output), "const name = null;") {
-		t.Errorf("expected null output for nil pointer, got:\n%s", string(output))
+	err := Unmarshal(input, &cfg)
+	if err != nil {
+		t.Fatalf("negative number failed: %v", err)
+	}
+	if cfg.Temp != -10.5 {
+		t.Errorf("Temp = %f, want %f", cfg.Temp, -10.5)
 	}
 }
 
-func TestRoundTripWithNull(t *testing.T) {
-	original := struct {
-		Name *string `tlpc:"name"`
+func TestErrorContextFormatting(t *testing.T) {
+	tests := []struct {
+		name        string
+		input       string
+		wantLine    string
+		wantContext bool // Whether error should have source context
 	}{
-		Name: nil,
+		{
+			name:        "invalid syntax - has context",
+			input:       "const port = @;",
+			wantLine:    "1 | const port = @;",
+			wantContext: true,
+		},
+		{
+			name:        "missing value - has context",
+			input:       "const host = ;",
+			wantLine:    "1 | const host = ;",
+			wantContext: true,
+		},
+		{
+			name:        "type mismatch in const - no context (applied later)",
+			input:       `const value = { port: "string" };`,
+			wantLine:    "",
+			wantContext: false, // Stored value errors don't have context
+		},
+		{
+			name:        "type mismatch via return - no context (stored value)",
+			input:       `const port = "string"; return port;`,
+			wantLine:    "",
+			wantContext: false, // Stored value errors don't have context
+		},
 	}
 
-	data, err := Marshal(original)
-	if err != nil {
-		t.Fatalf("Marshal failed: %v", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var cfg struct {
+				Port  float64 `tlpc:"port"`
+				Value struct {
+					Port float64 `tlpc:"port"`
+				} `tlpc:"value"`
+			}
+
+			err := Unmarshal([]byte(tt.input), &cfg)
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
+
+			errMsg := err.Error()
+
+			if tt.wantContext {
+				// Check that error contains the source line
+				if !strings.Contains(errMsg, tt.wantLine) {
+					t.Errorf("error should contain source line\nwant: %s\ngot: %s", tt.wantLine, errMsg)
+				}
+
+				// Check that error contains caret marker
+				if !strings.Contains(errMsg, "^") {
+					t.Errorf("error should contain caret marker, got: %s", errMsg)
+				}
+
+				// Check that error has proper position format (not 0:0)
+				if strings.Contains(errMsg, "0:0") {
+					t.Errorf("error should have valid position, got: %s", errMsg)
+				}
+			} else {
+				// Stored value errors should NOT have context
+				if strings.Contains(errMsg, "1 |") {
+					t.Errorf("stored value error should not contain source context, got: %s", errMsg)
+				}
+				if strings.Contains(errMsg, "^") {
+					t.Errorf("stored value error should not contain caret marker, got: %s", errMsg)
+				}
+			}
+		})
+	}
+}
+
+func TestUnmarshalUnexportedFieldAssignment(t *testing.T) {
+	type Inner struct {
+		Exported   float64
+		unexported float64 // Note: lowercase, unexported
 	}
 
-	var decoded struct {
-		Name *string `tlpc:"name"`
+	input := []byte(`const value = { exported: 42, unexported: 10 };`)
+
+	var cfg struct {
+		Value Inner `tlpc:"value"`
 	}
-	err = Unmarshal(data, &decoded)
+
+	err := Unmarshal(input, &cfg)
 	if err != nil {
 		t.Fatalf("Unmarshal failed: %v", err)
 	}
-	if decoded.Name != nil {
-		t.Errorf("Name should be nil, got %v", decoded.Name)
+
+	// Exported field should be set
+	if cfg.Value.Exported != 42 {
+		t.Errorf("Exported field = %f, want 42", cfg.Value.Exported)
+	}
+
+	// Unexported field should not be set (remains zero value)
+	if cfg.Value.unexported != 0 {
+		t.Errorf("unexported field should remain 0, got %f", cfg.Value.unexported)
+	}
+}
+
+func TestUnmarshalSetGoValueUnexportedField(t *testing.T) {
+	// Test that setGoValue correctly handles CanSet() check after pointer unwrapping
+	type Inner struct {
+		Exported float64
+	}
+
+	input := []byte(`const value = { exported: 42 };`)
+
+	var cfg struct {
+		Value *Inner `tlpc:"value"`
+	}
+
+	err := Unmarshal(input, &cfg)
+	if err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+
+	// The value should be set correctly
+	if cfg.Value == nil {
+		t.Fatal("Value should not be nil")
+	}
+	if cfg.Value.Exported != 42 {
+		t.Errorf("Exported field = %f, want 42", cfg.Value.Exported)
 	}
 }

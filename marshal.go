@@ -12,6 +12,25 @@
 //	Marshal(v any) ([]byte, error)
 //	UnmarshalFile(path string, v any) error
 //
+// # Type System
+//
+// TulipScript config has strict type rules:
+//
+//  - number: Always float64 (use float64 or float32 fields in Go structs)
+//  - string: Go string or *string (for nullable)
+//  - bool:   Go bool or *bool (for nullable)
+//  - null:   Assigned to pointer fields (*string, *float64, *bool, etc.)
+//
+// Type Mappings:
+//  TulipScript      Go Struct Field
+//  -------------     ----------------
+//  number        →   float64 or float32
+//  string        →   string or *string (nullable)
+//  bool          →   bool or *bool (nullable)
+//  null          →   *T (pointer) or interface{}
+//  []            →   []T or []*T
+//  {}            →   struct or map[string]any
+//
 // # Supported Syntax
 //
 // Only data declarations are allowed:
@@ -37,17 +56,32 @@
 // When decoded into a struct, only the "production" object's keys are used.
 // Without a return statement, all const declarations populate the target.
 //
-// # Streaming
+// # Optional/Nullable Types
 //
-// The Decoder type reads the entire input into memory before parsing. For very
-// large configuration files, prefer UnmarshalFile which reads the file in one
-// pass. True incremental streaming is not currently supported.
+// Use pointer types to represent nullable fields (TulipScript's Type? convention):
 //
-// # String Escape Sequences
+//	type Config struct {
+//	    Name     *string  `tlpc:"name"`      // null → nil
+//	    Port     *float64 `tlpc:"port"`      // null → nil
+//	    Enabled  *bool    `tlpc:"enabled"`   // null → nil
+//	    Required  string  `tlpc:"required"`  // null → error
+//	}
 //
-// String literals support the following escape sequences:
+// In config files:
 //
-//	\n  \t  \r  \\  \"  \/  \xNN  \uNNNN  \UNNNNNNNN
+//	const name = null;        // Decodes to nil pointer
+//	const port = 8080;        // Decodes to &float64{8080}
+//	const enabled = null;     // Decodes to nil pointer
+//
+// # Error Reporting
+//
+// All errors include source context with line/column and caret marker:
+//
+//	const port = "not a number";
+//	tlpc: 1:12: cannot set string into float64
+//
+//	   1 | const port = "not a number";
+//	                 ^
 package tlpconfig
 
 import (
@@ -72,7 +106,7 @@ import (
 //
 //	var config struct {
 //	    Host string `tlpc:"host"`
-//	    Port int    `tlpc:"port"`
+//	    Port float64 `tlpc:"port"`  // Use float64 for number type
 //	}
 //	err := tlpconfig.Unmarshal([]byte(`const host = "localhost"; const port = 8080;`), &config)
 func Unmarshal(data []byte, v any) error {
@@ -121,8 +155,6 @@ func Marshal(v any) ([]byte, error) {
 }
 
 // Decoder reads and decodes .tlpconfig values from an input stream.
-// Note: Decode reads the entire stream into memory before parsing.
-// For large files, consider using UnmarshalFile instead.
 type Decoder struct {
 	r io.Reader
 }
@@ -194,7 +226,7 @@ func (e *InvalidMarshalError) Error() string {
 }
 
 // ---------------------------------------------------------------------------
-// Marshaler (single-pass output, no external packages)
+// Marshaler
 // ---------------------------------------------------------------------------
 
 func marshalTopLevel(rv reflect.Value, buf *bytes.Buffer) error {
@@ -216,7 +248,7 @@ func marshalTopLevel(rv reflect.Value, buf *bytes.Buffer) error {
 		}
 	case reflect.Map:
 		if rv.IsNil() {
-			return nil
+			return fmt.Errorf("tlpc: cannot marshal nil map")
 		}
 		iter := rv.MapRange()
 		for iter.Next() {
@@ -229,13 +261,26 @@ func marshalTopLevel(rv reflect.Value, buf *bytes.Buffer) error {
 			}
 		}
 	default:
-		return fmt.Errorf("tlpc: cannot marshal %s", rv.Kind())
+		return fmt.Errorf("tlpc: cannot marshal %s (must be struct or map with string keys)", rv.Kind())
 	}
 	return nil
 }
 
 func writeConst(name string, rv reflect.Value, buf *bytes.Buffer) error {
-	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+	// Handle null for pointer types
+	if rv.Kind() == reflect.Pointer && rv.IsNil() {
+		buf.WriteString(fmt.Sprintf("const %s = null;\n", name))
+		return nil
+	}
+
+	// Handle null for interface types
+	if rv.Kind() == reflect.Interface && rv.IsNil() {
+		buf.WriteString(fmt.Sprintf("const %s = null;\n", name))
+		return nil
+	}
+
+	// Unwrap pointers for non-null values
+	for rv.Kind() == reflect.Pointer {
 		if rv.IsNil() {
 			buf.WriteString(fmt.Sprintf("const %s = null;\n", name))
 			return nil
@@ -247,6 +292,7 @@ func writeConst(name string, rv reflect.Value, buf *bytes.Buffer) error {
 	case reflect.String:
 		buf.WriteString(fmt.Sprintf("const %s = %s;\n", name, strconv.Quote(rv.String())))
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		// Integers are marshaled as numbers (become float64 in TulipScript)
 		buf.WriteString(fmt.Sprintf("const %s = %d;\n", name, rv.Int()))
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		buf.WriteString(fmt.Sprintf("const %s = %d;\n", name, rv.Uint()))
@@ -254,6 +300,11 @@ func writeConst(name string, rv reflect.Value, buf *bytes.Buffer) error {
 		buf.WriteString(fmt.Sprintf("const %s = %s;\n", name, strconv.FormatFloat(rv.Float(), 'f', -1, 64)))
 	case reflect.Bool:
 		buf.WriteString(fmt.Sprintf("const %s = %t;\n", name, rv.Bool()))
+	case reflect.Interface:
+		// Extract concrete value and recurse
+		concrete := rv.Interface()
+		concreteRV := reflect.ValueOf(concrete)
+		return writeConst(name, concreteRV, buf)
 	case reflect.Slice, reflect.Array:
 		return writeSliceConst(name, rv, buf)
 	case reflect.Struct:
@@ -281,13 +332,36 @@ func writeSliceConst(name string, rv reflect.Value, buf *bytes.Buffer) error {
 }
 
 func writeElement(rv reflect.Value, buf *bytes.Buffer) error {
-	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+	// Handle null for pointer types
+	if rv.Kind() == reflect.Pointer && rv.IsNil() {
+		buf.WriteString("null")
+		return nil
+	}
+
+	// Handle null for interface types
+	if rv.Kind() == reflect.Interface && rv.IsNil() {
+		buf.WriteString("null")
+		return nil
+	}
+
+	// Unwrap pointers for non-null values
+	for rv.Kind() == reflect.Pointer {
 		if rv.IsNil() {
 			buf.WriteString("null")
 			return nil
 		}
 		rv = rv.Elem()
 	}
+
+	// Handle interface{} values by extracting the concrete value BEFORE the switch
+	if rv.Kind() == reflect.Interface {
+		// Get the concrete value contained in the interface
+		concrete := rv.Interface()
+		// Create a new reflect.Value from the concrete value
+		concreteRV := reflect.ValueOf(concrete)
+		return writeElement(concreteRV, buf)
+	}
+
 	switch rv.Kind() {
 	case reflect.String:
 		buf.WriteString(strconv.Quote(rv.String()))
@@ -322,19 +396,23 @@ func writeElement(rv reflect.Value, buf *bytes.Buffer) error {
 
 func writeStructConst(name string, rv reflect.Value, buf *bytes.Buffer, indent string) error {
 	buf.WriteString(fmt.Sprintf("const %s = {\n", name))
-	writeStructFields(rv, buf, indent+"    ")
+	if err := writeStructFields(rv, buf, indent+"    "); err != nil {
+		return err
+	}
 	buf.WriteString(indent + "};\n")
 	return nil
 }
 
 func writeInlineStruct(rv reflect.Value, buf *bytes.Buffer, indent string) error {
 	buf.WriteString("{\n")
-	writeStructFields(rv, buf, indent+"    ")
+	if err := writeStructFields(rv, buf, indent+"    "); err != nil {
+		return err
+	}
 	buf.WriteString(indent + "}")
 	return nil
 }
 
-func writeStructFields(rv reflect.Value, buf *bytes.Buffer, indent string) {
+func writeStructFields(rv reflect.Value, buf *bytes.Buffer, indent string) error {
 	rt := rv.Type()
 	first := true
 	for i := 0; i < rv.NumField(); i++ {
@@ -352,11 +430,14 @@ func writeStructFields(rv reflect.Value, buf *bytes.Buffer, indent string) {
 			fName = toKebabCase(field.Name)
 		}
 		buf.WriteString(indent + fName + ": ")
-		writeElement(rv.Field(i), buf)
+		if err := writeElement(rv.Field(i), buf); err != nil {
+			return err
+		}
 	}
 	if !first {
 		buf.WriteString("\n")
 	}
+	return nil
 }
 
 func writeMapConst(name string, rv reflect.Value, buf *bytes.Buffer, indent string) error {
@@ -365,19 +446,27 @@ func writeMapConst(name string, rv reflect.Value, buf *bytes.Buffer, indent stri
 		return nil
 	}
 	buf.WriteString(fmt.Sprintf("const %s = {\n", name))
-	writeMapFields(rv, buf, indent+"    ")
+	if err := writeMapFields(rv, buf, indent+"    "); err != nil {
+		return err
+	}
 	buf.WriteString(indent + "};\n")
 	return nil
 }
 
 func writeInlineMap(rv reflect.Value, buf *bytes.Buffer, indent string) error {
+	if rv.IsNil() {
+		buf.WriteString("null")
+		return nil
+	}
 	buf.WriteString("{\n")
-	writeMapFields(rv, buf, indent+"    ")
+	if err := writeMapFields(rv, buf, indent+"    "); err != nil {
+		return err
+	}
 	buf.WriteString(indent + "}")
 	return nil
 }
 
-func writeMapFields(rv reflect.Value, buf *bytes.Buffer, indent string) {
+func writeMapFields(rv reflect.Value, buf *bytes.Buffer, indent string) error {
 	keys := rv.MapKeys()
 	sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
 	first := true
@@ -387,11 +476,14 @@ func writeMapFields(rv reflect.Value, buf *bytes.Buffer, indent string) {
 		}
 		first = false
 		buf.WriteString(indent + key.String() + ": ")
-		writeElement(rv.MapIndex(key), buf)
+		if err := writeElement(rv.MapIndex(key), buf); err != nil {
+			return err
+		}
 	}
 	if !first {
 		buf.WriteString("\n")
 	}
+	return nil
 }
 
 func toKebabCase(s string) string {

@@ -61,6 +61,17 @@ func (l *Lexer) NextToken() token.Token {
 		tok.Type = token.STRING
 		tok.Literal = l.readString()
 		tok.Position = pos
+	case '-':
+		// Check if this is a negative number literal
+		if peek := l.peekChar(); peek != 0 && isDigit(peek) {
+			// This is a negative number - read it including the sign
+			tok.Type = token.NUMBER
+			tok.Literal = l.readNumber()
+			tok.Position = pos
+			return tok
+		}
+		// Otherwise, minus is not supported in config files (no arithmetic)
+		tok = newToken(token.ILLEGAL, l.ch, pos)
 	default:
 		if isLetter(l.ch) || isUnicode(l.ch) {
 			ident := l.readIdentifier()
@@ -109,6 +120,15 @@ func (l *Lexer) readChar() {
 	l.pos++
 }
 
+// peekChar returns the next character without advancing the position.
+// Returns 0 (nil rune) if at end of input.
+func (l *Lexer) peekChar() rune {
+	if l.pos >= len(l.input) {
+		return 0
+	}
+	return l.input[l.pos]
+}
+
 func (l *Lexer) readIdentifier() string {
 	pos := l.pos - 1
 	for isLetter(l.ch) || isDigit(l.ch) || isUnicode(l.ch) {
@@ -135,6 +155,10 @@ func (l *Lexer) readString() string {
 
 func (l *Lexer) readNumber() string {
 	pos := l.pos - 1
+	// If we're on a negative sign, consume it and continue
+	if l.ch == '-' {
+		l.readChar()
+	}
 	// Read integer part
 	for isDigit(l.ch) {
 		l.readChar()
