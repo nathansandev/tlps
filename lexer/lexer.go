@@ -70,6 +70,15 @@ func (l *Lexer) NextToken() token.Token {
 			tok.Position = pos
 			return tok
 		}
+		// Check if this is part of an identifier (hyphenated key like "lib-a")
+		if peek := l.peekChar(); peek != 0 && (isLetter(peek) || isUnicode(peek)) {
+			// Read as identifier starting with hyphen
+			ident := l.readIdentifier()
+			tok.Type = token.IDENT
+			tok.Literal = ident
+			tok.Position = pos
+			return tok
+		}
 		// Otherwise, minus is not supported in config files (no arithmetic)
 		tok = newToken(token.ILLEGAL, l.ch, pos)
 	default:
@@ -131,7 +140,7 @@ func (l *Lexer) peekChar() rune {
 
 func (l *Lexer) readIdentifier() string {
 	pos := l.pos - 1
-	for isLetter(l.ch) || isDigit(l.ch) || isUnicode(l.ch) {
+	for isLetter(l.ch) || isDigit(l.ch) || isUnicode(l.ch) || l.ch == '-' {
 		l.readChar()
 	}
 	return string(l.input[pos : l.pos-1])

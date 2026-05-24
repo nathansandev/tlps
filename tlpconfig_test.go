@@ -1194,3 +1194,192 @@ func TestUnmarshalSetGoValueUnexportedField(t *testing.T) {
 		t.Errorf("Exported field = %f, want 42", cfg.Value.Exported)
 	}
 }
+
+// --- Hyphenated Keys Tests ---
+
+func TestUnmarshalHyphenatedKeys(t *testing.T) {
+	input := []byte(`
+		const dependencies = {
+			lib-a: { version: "1.0.0" },
+			web-framework: { version: "2.0.0" },
+			my-lib: { version: "3.0.0" }
+		};
+	`)
+
+	var cfg struct {
+		Dependencies map[string]any `tlpc:"dependencies"`
+	}
+
+	err := Unmarshal(input, &cfg)
+	if err != nil {
+		t.Fatalf("Unmarshal with hyphenated keys failed: %v", err)
+	}
+
+	if cfg.Dependencies == nil {
+		t.Fatal("Dependencies should not be nil")
+	}
+
+	expectedKeys := []string{"lib-a", "web-framework", "my-lib"}
+	for _, key := range expectedKeys {
+		if _, ok := cfg.Dependencies[key]; !ok {
+			t.Errorf("Expected key %q not found in dependencies", key)
+		}
+	}
+}
+
+func TestUnmarshalQuotedStringKeys(t *testing.T) {
+	input := []byte(`
+		const config = {
+			"lib-a": { version: "1.0.0" },
+			"web-framework": { version: "2.0.0" }
+		};
+	`)
+
+	var cfg map[string]any
+	err := Unmarshal(input, &cfg)
+	if err != nil {
+		t.Fatalf("Unmarshal with quoted string keys failed: %v", err)
+	}
+
+	if cfg["config"] == nil {
+		t.Fatal("config should not be nil")
+	}
+
+	configObj := cfg["config"].(map[string]any)
+	expectedKeys := []string{"lib-a", "web-framework"}
+	for _, key := range expectedKeys {
+		if _, ok := configObj[key]; !ok {
+			t.Errorf("Expected key %q not found in config", key)
+		}
+	}
+}
+
+func TestRoundTripHyphenatedKeys(t *testing.T) {
+	// Test that we can marshal and unmarshal hyphenated keys
+	original := map[string]any{
+		"lib-a": map[string]any{
+			"version": "1.0.0",
+		},
+		"web-framework": map[string]any{
+			"version": "2.0.0",
+		},
+	}
+
+	// Marshal
+	data, err := Marshal(original)
+	if err != nil {
+		t.Fatalf("Marshal failed: %v", err)
+	}
+
+	// Verify the marshaled output contains hyphenated const names
+	output := string(data)
+	if !strings.Contains(output, "const lib-a =") {
+		t.Errorf("Expected 'const lib-a =' in output, got:\n%s", output)
+	}
+	if !strings.Contains(output, "const web-framework =") {
+		t.Errorf("Expected 'const web-framework =' in output, got:\n%s", output)
+	}
+
+	// Unmarshal
+	var decoded map[string]any
+	err = Unmarshal(data, &decoded)
+	if err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+
+	// Verify the round trip
+	if len(decoded) != len(original) {
+		t.Errorf("Decoded map has %d keys, want %d", len(decoded), len(original))
+	}
+
+	for key := range original {
+		if _, ok := decoded[key]; !ok {
+			t.Errorf("Key %q missing after round trip", key)
+		}
+	}
+}
+
+func TestMarshalHyphenatedStructField(t *testing.T) {
+	type Config struct {
+		LibA          map[string]any `tlpc:"lib-a"`
+		WebFramework  map[string]any `tlpc:"web-framework"`
+	}
+
+	cfg := Config{
+		LibA: map[string]any{"version": "1.0.0"},
+		WebFramework: map[string]any{"version": "2.0.0"},
+	}
+
+	output, err := Marshal(cfg)
+	if err != nil {
+		t.Fatalf("Marshal failed: %v", err)
+	}
+
+	outputStr := string(output)
+	if !strings.Contains(outputStr, "const lib-a =") {
+		t.Errorf("Expected 'const lib-a =' in output, got:\n%s", outputStr)
+	}
+	if !strings.Contains(outputStr, "const web-framework =") {
+		t.Errorf("Expected 'const web-framework =' in output, got:\n%s", outputStr)
+	}
+}
+
+func TestUnmarshalHyphenatedKeysIntoStruct(t *testing.T) {
+	input := []byte(`
+		const config = {
+			lib-a: { version: "1.0.0" },
+			web-framework: { version: "2.0.0" }
+		};
+	`)
+
+	type Dependency struct {
+		Version string `tlpc:"version"`
+	}
+
+	var cfg struct {
+		Config struct {
+			LibA         Dependency `tlpc:"lib-a"`
+			WebFramework Dependency `tlpc:"web-framework"`
+		} `tlpc:"config"`
+	}
+
+	err := Unmarshal(input, &cfg)
+	if err != nil {
+		t.Fatalf("Unmarshal into struct with hyphenated keys failed: %v", err)
+	}
+
+	if cfg.Config.LibA.Version != "1.0.0" {
+		t.Errorf("lib-a version = %q, want %q", cfg.Config.LibA.Version, "1.0.0")
+	}
+	if cfg.Config.WebFramework.Version != "2.0.0" {
+		t.Errorf("web-framework version = %q, want %q", cfg.Config.WebFramework.Version, "2.0.0")
+	}
+}
+
+func TestUnmarshalMixedKeyStyles(t *testing.T) {
+	// Test that we can mix regular identifiers, hyphenated keys, and quoted strings
+	input := []byte(`
+		const config = {
+			regular: "value1",
+			lib-a: "value2",
+			"web-framework": "value3"
+		};
+	`)
+
+	var cfg map[string]any
+	err := Unmarshal(input, &cfg)
+	if err != nil {
+		t.Fatalf("Unmarshal with mixed key styles failed: %v", err)
+	}
+
+	configObj := cfg["config"].(map[string]any)
+	if configObj["regular"] != "value1" {
+		t.Errorf("regular = %v, want value1", configObj["regular"])
+	}
+	if configObj["lib-a"] != "value2" {
+		t.Errorf("lib-a = %v, want value2", configObj["lib-a"])
+	}
+	if configObj["web-framework"] != "value3" {
+		t.Errorf("web-framework = %v, want value3", configObj["web-framework"])
+	}
+}

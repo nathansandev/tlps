@@ -319,7 +319,7 @@ func (d *decoder) parseObjectValue() (map[string]any, error) {
 	}
 
 	for {
-		if d.curToken.Type != token.IDENT {
+		if d.curToken.Type != token.IDENT && d.curToken.Type != token.STRING {
 			return nil, d.newDecodeError(
 				d.curToken.Position,
 				"expected object key, got %s",
@@ -622,7 +622,7 @@ func (d *decoder) parseObjectIntoStruct(rv reflect.Value) error {
 	}
 
 	for {
-		if d.curToken.Type != token.IDENT {
+		if d.curToken.Type != token.IDENT && d.curToken.Type != token.STRING {
 			return d.newDecodeError(
 				d.curToken.Position,
 				"expected object key, got %s",
@@ -685,7 +685,7 @@ func (d *decoder) parseObjectIntoMap(rv reflect.Value) error {
 	}
 
 	for {
-		if d.curToken.Type != token.IDENT {
+		if d.curToken.Type != token.IDENT && d.curToken.Type != token.STRING {
 			return d.newDecodeError(
 				d.curToken.Position,
 				"expected object key, got %s",
