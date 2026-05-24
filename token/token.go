@@ -1,0 +1,111 @@
+// Package token defines token types for the .tlpc lexer.
+package token
+
+import "fmt"
+
+// TokenType represents the type of a lexical token.
+type TokenType int
+
+const (
+	ILLEGAL TokenType = iota
+	EOF
+
+	// Identifiers and literals
+	IDENT   // main, rocket, user_count
+	STRING  // "value"
+	NUMBER  // 123, 1.23, 1e10
+	BOOLEAN // true, false
+	NULL    // null
+
+	// Operators and delimiters
+	ASSIGN    // =
+	COLON     // :
+	COMMA     // ,
+	SEMICOLON // ;
+
+	LBRACE // {
+	RBRACE // }
+	LBRACK // [
+	RBRACK // ]
+
+	// Keywords
+	CONST  // const
+	RETURN // return
+)
+
+// Token represents a lexical token with its type, literal value, and position.
+type Token struct {
+	Type     TokenType
+	Literal  string
+	Position Position
+}
+
+// Position represents a line:column location in source text.
+type Position struct {
+	Line   int
+	Column int
+}
+
+// String returns a human-readable representation of the position.
+func (p Position) String() string {
+	return fmt.Sprintf("%d:%d", p.Line, p.Column)
+}
+
+// String returns a human-readable name for the token type.
+func (tt TokenType) String() string {
+	switch tt {
+	case ILLEGAL:
+		return "ILLEGAL"
+	case EOF:
+		return "EOF"
+	case IDENT:
+		return "IDENT"
+	case STRING:
+		return "STRING"
+	case NUMBER:
+		return "NUMBER"
+	case BOOLEAN:
+		return "BOOLEAN"
+	case NULL:
+		return "NULL"
+	case ASSIGN:
+		return "="
+	case COLON:
+		return ":"
+	case COMMA:
+		return ","
+	case SEMICOLON:
+		return ";"
+	case LBRACE:
+		return "{"
+	case RBRACE:
+		return "}"
+	case LBRACK:
+		return "["
+	case RBRACK:
+		return "]"
+	case CONST:
+		return "CONST"
+	case RETURN:
+		return "RETURN"
+	default:
+		return "UNKNOWN"
+	}
+}
+
+var keywords = map[string]TokenType{
+	"const":  CONST,
+	"return": RETURN,
+	"true":   BOOLEAN,
+	"false":  BOOLEAN,
+	"null":   NULL,
+}
+
+// LookupIdent checks if an identifier is a keyword.
+// Returns the keyword token type if it is, otherwise IDENT.
+func LookupIdent(ident string) TokenType {
+	if tok, ok := keywords[ident]; ok {
+		return tok
+	}
+	return IDENT
+}
