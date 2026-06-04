@@ -18,17 +18,6 @@ A type-safe, declarative configuration format that uses `.tlpc` files with a sim
 
 ---
 
-## 🚀 Features
-
-- **TulipScript syntax**: Native configuration format using `const` declarations
-- **Type-safe**: Automatic mapping to Go structs with struct tags
-- **Standard library API**: Drop-in replacement for `encoding/json`
-- **Comments supported**: Inline documentation in config files
-- **Clear error messages**: Detailed position information for syntax errors
-- **Unicode support**: Full identifier support for international characters
-
----
-
 ## 📦 Installation
 
 ```bash
@@ -140,14 +129,14 @@ const enabled = true;
 // Arrays
 const features = ["auth", "logging", "metrics"];
 
-// Objects
+// Maps
 const server = {
     host: "localhost",
     port: 8080,
     tls: true
 };
 
-// Nested structures
+// Nested maps
 const config = {
     server: {
         host: "localhost",
@@ -211,16 +200,6 @@ Creates an encoder that writes to an output stream.
 | Clear error messages | ✅ Yes | ⚠️ No | ⚠️ No | ✅ Yes |
 | Go struct tags | ✅ Yes | ✅ Yes | ⚠️ Limited | ✅ Yes |
 | Unicode identifiers | ✅ Yes | ⚠️ Limited | ⚠️ Limited | ⚠️ Limited |
-
----
-
-## 💡 Use Cases
-
-- **🌷 TulipScript Projects**: Native configuration format that feels natural
-- **🔧 Go Applications**: Simple config parsing with a familiar `encoding/json`-like API
-- **📝 Documented Configs**: Unlike JSON, tlpconfig supports inline documentation
-- **🏗️ Config-Heavy Apps**: Maintain clear, self-documenting configuration files
-- **🔒 Type-Safe Systems**: Compile-time safety with struct tags and Go's type system
 
 ---
 

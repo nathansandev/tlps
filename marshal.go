@@ -47,13 +47,13 @@
 //
 // A return statement selects a single const as the output value, populating
 // only that const's fields into the target struct. This is useful when a config
-// file declares multiple objects but only one should be decoded:
-//
+// file declares multiple maps but only one should be decoded:
+
 //	const defaults = { host: "0.0.0.0", port: 80 };
 //	const production = { host: "example.com", port: 443, tls: true };
 //	return production;
 //
-// When decoded into a struct, only the "production" object's keys are used.
+// When decoded into a struct, only the "production" map's keys are used.
 // Without a return statement, all const declarations populate the target.
 //
 // # Optional/Nullable Types

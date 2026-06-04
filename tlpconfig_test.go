@@ -271,7 +271,7 @@ func TestUnmarshalArrays(t *testing.T) {
 	})
 }
 
-func TestUnmarshalNestedObjects(t *testing.T) {
+func TestUnmarshalNestedMaps(t *testing.T) {
 	input := []byte(`
 		const server = {
 			host: "localhost",
@@ -299,7 +299,7 @@ func TestUnmarshalNestedObjects(t *testing.T) {
 	}
 }
 
-func TestUnmarshalDeeplyNestedObjects(t *testing.T) {
+func TestUnmarshalDeeplyNestedMaps(t *testing.T) {
 	input := []byte(`
 		const server = {
 			host: "localhost",
@@ -403,7 +403,7 @@ func TestUnmarshalNullToNonPointer(t *testing.T) {
 	}
 }
 
-func TestUnmarshalObjectWithArrayValue(t *testing.T) {
+func TestUnmarshalMapWithArrayValue(t *testing.T) {
 	input := []byte(`
 		const config = {
 			server: {
@@ -560,7 +560,7 @@ func TestMarshalNestedStruct(t *testing.T) {
 	}
 
 	if !strings.Contains(string(output), "const server = {") {
-		t.Errorf("expected object in output, got:\n%s", string(output))
+		t.Errorf("expected map in output, got:\n%s", string(output))
 	}
 	if !strings.Contains(string(output), `host: "localhost"`) {
 		t.Errorf("expected host in output, got:\n%s", string(output))
@@ -976,7 +976,7 @@ func TestUnmarshalReturnStatement(t *testing.T) {
 	}
 }
 
-func TestUnmarshalReturnNonObject(t *testing.T) {
+func TestUnmarshalReturnNonMap(t *testing.T) {
 	input := []byte(`
 		const x = 42;
 		return x;
@@ -987,7 +987,7 @@ func TestUnmarshalReturnNonObject(t *testing.T) {
 	}
 	err := Unmarshal(input, &cfg)
 	if err == nil {
-		t.Error("expected error when return target is not an object")
+		t.Error("expected error when return target is not a map")
 	}
 }
 

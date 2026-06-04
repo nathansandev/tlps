@@ -309,7 +309,7 @@ func (d *decoder) parseArrayValue() ([]any, error) {
 	return arr, nil
 }
 
-// parseObjectValue parses an object literal into map[string]any.
+// parseObjectValue parses a map literal into map[string]any.
 func (d *decoder) parseObjectValue() (map[string]any, error) {
 	m := make(map[string]any, 4)
 	d.nextToken()
@@ -322,7 +322,7 @@ func (d *decoder) parseObjectValue() (map[string]any, error) {
 		if d.curToken.Type != token.IDENT && d.curToken.Type != token.STRING {
 			return nil, d.newDecodeError(
 				d.curToken.Position,
-				"expected object key, got %s",
+				"expected map key, got %s",
 				d.curToken.Type,
 			)
 		}
@@ -596,7 +596,7 @@ func (d *decoder) parseArrayIntoArray(rv reflect.Value) error {
 	return nil
 }
 
-// parseObjectInto parses an object directly into a struct or map reflect.Value.
+// parseObjectInto parses a map literal directly into a struct or map reflect.Value.
 func (d *decoder) parseObjectInto(rv reflect.Value) error {
 	if rv.Kind() == reflect.Struct {
 		return d.parseObjectIntoStruct(rv)
@@ -606,7 +606,7 @@ func (d *decoder) parseObjectInto(rv reflect.Value) error {
 	}
 	return d.newDecodeError(
 		d.curToken.Position,
-		"cannot set object into %s",
+		"cannot set map into %s",
 		rv.Type(),
 	)
 }
@@ -625,7 +625,7 @@ func (d *decoder) parseObjectIntoStruct(rv reflect.Value) error {
 		if d.curToken.Type != token.IDENT && d.curToken.Type != token.STRING {
 			return d.newDecodeError(
 				d.curToken.Position,
-				"expected object key, got %s",
+				"expected map key, got %s",
 				d.curToken.Type,
 			)
 		}
@@ -688,7 +688,7 @@ func (d *decoder) parseObjectIntoMap(rv reflect.Value) error {
 		if d.curToken.Type != token.IDENT && d.curToken.Type != token.STRING {
 			return d.newDecodeError(
 				d.curToken.Position,
-				"expected object key, got %s",
+				"expected map key, got %s",
 				d.curToken.Type,
 			)
 		}
@@ -993,17 +993,17 @@ func (d *decoder) applyReturnValueToStruct(rv reflect.Value) error {
 		)
 	}
 
-	objValue, ok := value.(map[string]any)
+	mapVal, ok := value.(map[string]any)
 	if !ok {
 		return d.newDecodeError(
 			d.curPos(),
-			"return target '%s' must be an object, got %T",
+			"return target '%s' must be a map, got %T",
 			d.returnTarget,
 			value,
 		)
 	}
 
-	for key, val := range objValue {
+	for key, val := range mapVal {
 		if field, ok := d.resolveField(rv, key); ok {
 			if err := d.setGoValue(val, field); err != nil {
 				return err
@@ -1172,7 +1172,7 @@ func (d *decoder) setObjectStored(rv reflect.Value, v map[string]any) error {
 	// For stored values, don't include context
 	return &decodeError{
 		pos:     d.curPos(),
-		msg:     fmt.Sprintf("cannot set object into %s", rv.Type()),
+		msg:     fmt.Sprintf("cannot set map into %s", rv.Type()),
 		context: "",
 	}
 }
