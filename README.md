@@ -1,18 +1,18 @@
 # 🌷 tlps
 
-> **TulipScript Schema Format** - Schema-driven data format for modern TulipScript projects
+> **Declarative, schema-driven data format for TulipScript**
 
-A type-safe, declarative data format that uses `.tlps` files with a simple, readable syntax based on TulipScript's `const` declarations. Designed as a drop-in replacement for `encoding/json` with enhanced features for schema validation and data modeling.
+A type-safe, declarative data format that uses `.tlps` files with a simple, readable syntax based on TulipScript's `const` declarations. Designed as a drop-in replacement for `encoding/json` with enhanced features for schema validation, type safety, and structured data modeling.
 
 ---
 
 ## ✨ Why tlps?
 
-**tlps** bridges the gap between data and schema by leveraging TulipScript's natural syntax. Unlike traditional data formats, tlps provides:
+**tlps** combines declarative syntax with schema validation, bridging the gap between data and structure by leveraging TulipScript's natural syntax. Unlike traditional data formats, tlps provides:
 
-- 🎯 **Native TulipScript Integration**: Configuration feels like writing code, not wrestling with syntax
+- 🎯 **Declarative Syntax**: Write data using TulipScript's `const` declarations—clean, readable, and self-documenting
 - 🔒 **Type Safety**: Compile-time guarantees with automatic struct mapping
-- 💬 **Documentation-First**: Comments support means your config documents itself
+- 💬 **Documentation-First**: Comments support means your schema documents itself
 - 🌍 **Unicode-Native**: Full international character support out of the box
 - ⚡ **Developer Experience**: Familiar Go API that drops in wherever you use `encoding/json`
 
@@ -28,12 +28,12 @@ go get github.com/nathansandev/tlps
 
 ## 📄 File Extension
 
-**`.tlps`** = **Tulipscript** **Schema**
+**`.tlps`** = **Tulip** **P**aradigm **Schema**
 
 | Extension | Purpose |
 |-----------|---------|
 | `.tlp` | Executable TulipScript code |
-| `.tlps` | Schema-driven TulipScript data |
+| `.tlps` | Declarative, schema-driven TulipScript data |
 
 ---
 
@@ -118,9 +118,9 @@ fmt.Println(string(data))
 
 ## 📖 Supported Syntax
 
-tlps accepts data declarations and optional schema definitions:
+tlps uses declarative data declarations with optional schema definitions:
 
-```tlpc
+```tlps
 // Primitives
 const host = "localhost";
 const port = 8080;
@@ -164,7 +164,7 @@ var config struct {
 ```
 
 **Field name mapping priority:**
-1. `tlpc` tag → exact match
+1. `tlps` tag → exact match
 2. PascalCase field names → kebab-case (e.g., `HostName` → "host-name")
 3. Exact field name → lowercased version
 

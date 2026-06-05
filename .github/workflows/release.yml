@@ -1,0 +1,40 @@
+name: Release
+
+# This workflow creates a source-only release when a new tag is pushed.
+# The release body is automatically generated from the tag's annotated message.
+# For a Go library, we only need the source code (no binary builds).
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Create Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          # Use the tag's annotated message as the release body
+          body: ${{ github.event.head_commit.message }}
+          # Mark as latest release
+          draft: false
+          prerelease: ${{ contains(github.ref, '-') }}
+          # Source-only release: no binary files attached
+          files: |
+            LICENSE
+            README.md
+          # Generate source code archives automatically
+          generate_release_notes: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
