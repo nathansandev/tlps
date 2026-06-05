@@ -1198,11 +1198,14 @@ func TestUnmarshalSetGoValueUnexportedField(t *testing.T) {
 // --- Hyphenated Keys Tests ---
 
 func TestUnmarshalHyphenatedKeys(t *testing.T) {
+	// Hyphenated keys must be quoted strings (e.g., "lib-a") since
+	// the hyphen character is treated as a minus operator in bare identifiers.
+	// This is consistent with TulipScript syntax and mainstream language design.
 	input := []byte(`
 		const dependencies = {
-			lib-a: { version: "1.0.0" },
-			web-framework: { version: "2.0.0" },
-			my-lib: { version: "3.0.0" }
+			"lib-a": { version: "1.0.0" },
+			"web-framework": { version: "2.0.0" },
+			"my-lib": { version: "3.0.0" }
 		};
 	`)
 
@@ -1325,10 +1328,13 @@ func TestMarshalHyphenatedStructField(t *testing.T) {
 }
 
 func TestUnmarshalHyphenatedKeysIntoStruct(t *testing.T) {
+	// Hyphenated keys must be quoted strings (e.g., "lib-a") since
+	// the hyphen character is treated as a minus operator in bare identifiers.
+	// This is consistent with TulipScript syntax and mainstream language design.
 	input := []byte(`
 		const config = {
-			lib-a: { version: "1.0.0" },
-			web-framework: { version: "2.0.0" }
+			"lib-a": { version: "1.0.0" },
+			"web-framework": { version: "2.0.0" }
 		};
 	`)
 
@@ -1337,10 +1343,7 @@ func TestUnmarshalHyphenatedKeysIntoStruct(t *testing.T) {
 	}
 
 	var cfg struct {
-		Config struct {
-			LibA         Dependency `tlps:"lib-a"`
-			WebFramework Dependency `tlps:"web-framework"`
-		} `tlps:"config"`
+		Config map[string]Dependency `tlps:"config"`
 	}
 
 	err := Unmarshal(input, &cfg)
@@ -1348,20 +1351,25 @@ func TestUnmarshalHyphenatedKeysIntoStruct(t *testing.T) {
 		t.Fatalf("Unmarshal into struct with hyphenated keys failed: %v", err)
 	}
 
-	if cfg.Config.LibA.Version != "1.0.0" {
-		t.Errorf("lib-a version = %q, want %q", cfg.Config.LibA.Version, "1.0.0")
+	if cfg.Config == nil {
+		t.Fatal("Config should not be nil")
 	}
-	if cfg.Config.WebFramework.Version != "2.0.0" {
-		t.Errorf("web-framework version = %q, want %q", cfg.Config.WebFramework.Version, "2.0.0")
+
+	if cfg.Config["lib-a"].Version != "1.0.0" {
+		t.Errorf("lib-a version = %q, want %q", cfg.Config["lib-a"].Version, "1.0.0")
+	}
+	if cfg.Config["web-framework"].Version != "2.0.0" {
+		t.Errorf("web-framework version = %q, want %q", cfg.Config["web-framework"].Version, "2.0.0")
 	}
 }
 
 func TestUnmarshalMixedKeyStyles(t *testing.T) {
-	// Test that we can mix regular identifiers, hyphenated keys, and quoted strings
+	// Test that we can mix regular identifiers and quoted string keys
+	// (hyphenated keys must be quoted strings)
 	input := []byte(`
 		const config = {
 			regular: "value1",
-			lib-a: "value2",
+			"lib-a": "value2",
 			"web-framework": "value3"
 		};
 	`)

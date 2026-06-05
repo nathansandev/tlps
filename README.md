@@ -2,13 +2,13 @@
 
 > **Declarative, schema-driven data format for TulipScript**
 
-A type-safe, declarative data format that uses `.tlps` files with a simple, readable syntax based on TulipScript's `const` declarations. Designed as a drop-in replacement for `encoding/json` with enhanced features for schema validation, type safety, and structured data modeling.
+A type-safe, declarative data format that uses `.tlps` files with a simple, readable syntax based on TulipScript's `const` declarations. Designed as a drop-in replacement for `encoding/json` with enhanced features for schema validation, type safety, and structured data modeling. Schema validation with struct definitions is planned for the next release.
 
 ---
 
 ## ✨ Why tlps?
 
-**tlps** combines declarative syntax with schema validation, bridging the gap between data and structure by leveraging TulipScript's natural syntax. Unlike traditional data formats, tlps provides:
+**tlps** combines declarative syntax with type safety, leveraging TulipScript's natural syntax to provide a readable, self-documenting data format. Unlike traditional data formats, tlps provides:
 
 - 🎯 **Declarative Syntax**: Write data using TulipScript's `const` declarations—clean, readable, and self-documenting
 - 🔒 **Type Safety**: Compile-time guarantees with automatic struct mapping
@@ -118,7 +118,7 @@ fmt.Println(string(data))
 
 ## 📖 Supported Syntax
 
-tlps uses declarative data declarations with optional schema definitions:
+tlps uses declarative data declarations:
 
 ```tlps
 // Primitives
@@ -147,7 +147,15 @@ const config = {
         port: 5432
     }
 };
+
+// Keys with special characters must be quoted strings
+const dependencies = {
+    "lib-a": { version: "1.0.0" },
+    "web-framework": { version: "2.0.0" }
+};
 ```
+
+> **Note:** Hyphenated keys and keys with special characters must be quoted strings. Bare identifiers cannot contain hyphens since `-` is treated as the minus operator, consistent with TulipScript syntax and mainstream language design.
 
 ---
 
@@ -196,11 +204,13 @@ Creates an encoder that writes to an output stream.
 | Comments | ✅ Yes | ❌ No | ✅ Yes | ✅ Yes |
 | Trailing commas | ✅ Yes | ❌ No | N/A | N/A |
 | TulipScript syntax | ✅ Yes | ❌ No | ❌ No | ❌ No |
-| Schema validation | ✅ Yes | ❌ No | ❌ No | ❌ No |
+| Schema validation | 🔜 Planned* | ❌ No | ❌ No | ❌ No |
 | Unambiguous types | ✅ Yes | ⚠️ Number/float | ⚠️ Number/float | ✅ Yes |
 | Clear error messages | ✅ Yes | ⚠️ No | ⚠️ No | ✅ Yes |
 | Go struct tags | ✅ Yes | ✅ Yes | ⚠️ Limited | ✅ Yes |
 | Unicode identifiers | ✅ Yes | ⚠️ Limited | ⚠️ Limited | ⚠️ Limited |
+
+> *Schema validation with struct definitions is planned for the next minor release (v0.2.1).
 
 ---
 
