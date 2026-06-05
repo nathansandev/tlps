@@ -1,4 +1,4 @@
-// Package token defines token types for the .tlpc lexer.
+// Package token defines token types for the .tlps lexer.
 package token
 
 import "fmt"

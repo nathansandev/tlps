@@ -1,7 +1,7 @@
-// tlpconfig - TulipScript Config Format
-// Declarative configuration for TulipScript projects.
+// tlps - TulipScript Schema Format
+// Schema-driven data format for TulipScript projects.
 // Install with:
-//   go get github.com/nathansandev/tlpconfig
-module github.com/nathansandev/tlpconfig
+//   go get github.com/nathansandev/tlps
+module github.com/nathansandev/tlps
 
 go 1.21

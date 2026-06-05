@@ -1,14 +1,14 @@
-// Package lexer implements a hand-written scanner for .tlpc files
+// Package lexer implements a hand-written scanner for .tlps files
 // with full Unicode support.
 package lexer
 
 import (
 	"strconv"
 
-	"github.com/nathansandev/tlpconfig/token"
+	"github.com/nathansandev/tlps/token"
 )
 
-// Lexer scans .tlpc source text and produces tokens.
+// Lexer scans .tlps source text and produces tokens.
 type Lexer struct {
 	input  []rune
 	pos    int

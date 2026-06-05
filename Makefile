@@ -1,4 +1,4 @@
-# Makefile - build and test tlpconfig
+# Makefile - build and test tlps
 
 # =============================================================================
 # Terminal colors (can be disabled by running: make NO_COLOR=1)
@@ -78,7 +78,7 @@ SHELL := /bin/bash
 # Project-specific variables
 # =============================================================================
 STEP_PREFIX := ==>
-PROJECT_NAME := tlpconfig
+PROJECT_NAME := tlps
 
 # =============================================================================
 # Go configuration
@@ -101,28 +101,28 @@ all: test
 
 .PHONY: test
 test:
-	$(call log_info,Running tlpconfig tests)
+	$(call log_info,Running tlps tests)
 	@$(GOTEST) -race -count=1 ./...
-	$(call log_ok,tlpconfig tests passed)
+	$(call log_ok,tlps tests passed)
 
 .PHONY: test-verbose
 test-verbose:
-	$(call log_info,Running tlpconfig tests (verbose))
+	$(call log_info,Running tlps tests (verbose))
 	@$(GOTEST) -race -v -count=1 ./...
-	$(call log_ok,tlpconfig tests passed)
+	$(call log_ok,tlps tests passed)
 
 .PHONY: test-coverage
 test-coverage:
-	$(call log_info,Running tlpconfig tests with coverage)
+	$(call log_info,Running tlps tests with coverage)
 	@$(GOTEST) -race -coverprofile=coverage.out -covermode=atomic ./...
 	$(GO) tool cover -html=coverage.out -o coverage.html
 	$(call log_ok,Coverage report generated: coverage.html)
 
 .PHONY: test-short
 test-short:
-	$(call log_info,Running tlpconfig tests (short mode))
+	$(call log_info,Running tlps tests (short mode))
 	@$(GOTEST) -short ./...
-	$(call log_ok,tlpconfig tests passed)
+	$(call log_ok,tlps tests passed)
 
 .PHONY: lint
 lint:
@@ -165,7 +165,7 @@ check: fmt vet lint test
 
 .PHONY: help
 help:
-	@echo "tlpconfig - TulipScript Config Format"
+	@echo "tlps - TulipScript Schema Format"
 	@echo ""
 	@echo "Usage:"
 	@echo "  make [target]"

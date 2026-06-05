@@ -1,4 +1,4 @@
-package tlpconfig
+package tlps
 
 import (
 	"bytes"
@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nathansandev/tlpconfig/lexer"
-	"github.com/nathansandev/tlpconfig/token"
+	"github.com/nathansandev/tlps/lexer"
+	"github.com/nathansandev/tlps/token"
 )
 
 const maxFieldMapCacheSize = 128
@@ -23,9 +23,9 @@ type decodeError struct {
 
 func (e *decodeError) Error() string {
 	if e.context != "" {
-		return fmt.Sprintf("tlpc: %s: %s\n\n%s", e.pos, e.msg, e.context)
+		return fmt.Sprintf("tlps: %s: %s\n\n%s", e.pos, e.msg, e.context)
 	}
-	return fmt.Sprintf("tlpc: %s: %s", e.pos, e.msg)
+	return fmt.Sprintf("tlps: %s: %s", e.pos, e.msg)
 }
 
 // decoder performs single-pass decoding: tokenize → validate → populate Go value.
@@ -744,7 +744,7 @@ func (e decodeErrors) Error() string {
 	}
 
 	var buf bytes.Buffer
-	buf.WriteString(fmt.Sprintf("tlpc: %d errors encountered during parsing:\n", len(e)))
+	buf.WriteString(fmt.Sprintf("tlps: %d errors encountered during parsing:\n", len(e)))
 	for i, err := range e {
 		if i > 0 {
 			buf.WriteString("\n")

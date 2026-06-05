@@ -1,4 +1,4 @@
-package tlpconfig
+package tlps
 
 import (
 	"bytes"
@@ -9,10 +9,10 @@ import (
 
 // BasicConfig uses float64 for all number types to match TulipScript's number type.
 type BasicConfig struct {
-	Host    string  `tlpc:"host"`
-	Port    float64 `tlpc:"port"`
-	Enabled bool    `tlpc:"enabled"`
-	Version float64 `tlpc:"version"`
+	Host    string  `tlps:"host"`
+	Port    float64 `tlps:"port"`
+	Enabled bool    `tlps:"enabled"`
+	Version float64 `tlps:"version"`
 }
 
 func TestUnmarshalBasicTypes(t *testing.T) {
@@ -51,10 +51,10 @@ func TestUnmarshalNullableTypes(t *testing.T) {
 	`)
 
 	type Config struct {
-		Name     *string  `tlpc:"name"`
-		Port     *float64 `tlpc:"port"`
-		Enabled  *bool    `tlpc:"enabled"`
-		Required  string   `tlpc:"required"`
+		Name     *string  `tlps:"name"`
+		Port     *float64 `tlps:"port"`
+		Enabled  *bool    `tlps:"enabled"`
+		Required  string   `tlps:"required"`
 	}
 
 	var cfg Config
@@ -89,7 +89,7 @@ func TestUnmarshalStrictNumberType(t *testing.T) {
 
 	// Using int field should fail with clear error
 	var cfg struct {
-		Port int `tlpc:"port"`
+		Port int `tlps:"port"`
 	}
 
 	err := Unmarshal(input, &cfg)
@@ -111,7 +111,7 @@ func TestUnmarshalNumberIntoFloat32(t *testing.T) {
 	input := []byte(`const value = 3.14;`)
 
 	var cfg struct {
-		Value float32 `tlpc:"value"`
+		Value float32 `tlps:"value"`
 	}
 
 	err := Unmarshal(input, &cfg)
@@ -131,8 +131,8 @@ func TestUnmarshalNegativeNumbers(t *testing.T) {
 	`)
 
 	var cfg struct {
-		Temp    float64 `tlpc:"temp"`
-		Offset  float64 `tlpc:"offset"`
+		Temp    float64 `tlps:"temp"`
+		Offset  float64 `tlps:"offset"`
 	}
 
 	err := Unmarshal(input, &cfg)
@@ -193,7 +193,7 @@ func TestUnmarshalArrays(t *testing.T) {
 		input := []byte(`const ports = [8080, 8081, 8082];`)
 
 		var cfg struct {
-			Ports []float64 `tlpc:"ports"`
+			Ports []float64 `tlps:"ports"`
 		}
 
 		err := Unmarshal(input, &cfg)
@@ -217,7 +217,7 @@ func TestUnmarshalArrays(t *testing.T) {
 		input := []byte(`const hosts = ["localhost", "127.0.0.1"];`)
 
 		var cfg struct {
-			Hosts []string `tlpc:"hosts"`
+			Hosts []string `tlps:"hosts"`
 		}
 
 		err := Unmarshal(input, &cfg)
@@ -234,7 +234,7 @@ func TestUnmarshalArrays(t *testing.T) {
 		input := []byte(`const items = [];`)
 
 		var cfg struct {
-			Items []string `tlpc:"items"`
+			Items []string `tlps:"items"`
 		}
 
 		err := Unmarshal(input, &cfg)
@@ -254,7 +254,7 @@ func TestUnmarshalArrays(t *testing.T) {
 		input := []byte(`const matrix = [[1, 2], [3, 4]];`)
 
 		var cfg struct {
-			Matrix [][]float64 `tlpc:"matrix"`
+			Matrix [][]float64 `tlps:"matrix"`
 		}
 
 		err := Unmarshal(input, &cfg)
@@ -281,9 +281,9 @@ func TestUnmarshalNestedMaps(t *testing.T) {
 
 	var cfg struct {
 		Server struct {
-			Host string  `tlpc:"host"`
-			Port float64 `tlpc:"port"`
-		} `tlpc:"server"`
+			Host string  `tlps:"host"`
+			Port float64 `tlps:"port"`
+		} `tlps:"server"`
 	}
 
 	err := Unmarshal(input, &cfg)
@@ -312,16 +312,16 @@ func TestUnmarshalDeeplyNestedMaps(t *testing.T) {
 	`)
 
 	type TLSConfig struct {
-		Enabled bool   `tlpc:"enabled"`
-		Cert    string `tlpc:"cert"`
+		Enabled bool   `tlps:"enabled"`
+		Cert    string `tlps:"cert"`
 	}
 	type ServerConfig struct {
-		Host string    `tlpc:"host"`
-		Port float64   `tlpc:"port"`
-		TLS  TLSConfig `tlpc:"tls"`
+		Host string    `tlps:"host"`
+		Port float64   `tlps:"port"`
+		TLS  TLSConfig `tlps:"tls"`
 	}
 	type Config struct {
-		Server ServerConfig `tlpc:"server"`
+		Server ServerConfig `tlps:"server"`
 	}
 
 	var cfg Config
@@ -369,7 +369,7 @@ func TestUnmarshalNull(t *testing.T) {
 	input := []byte(`const value = null;`)
 
 	var cfg struct {
-		Value *string `tlpc:"value"`
+		Value *string `tlps:"value"`
 	}
 
 	err := Unmarshal(input, &cfg)
@@ -386,7 +386,7 @@ func TestUnmarshalNullToNonPointer(t *testing.T) {
 	input := []byte(`const value = null;`)
 
 	var cfg struct {
-		Value string `tlpc:"value"`
+		Value string `tlps:"value"`
 	}
 
 	err := Unmarshal(input, &cfg)
@@ -416,10 +416,10 @@ func TestUnmarshalMapWithArrayValue(t *testing.T) {
 	var cfg struct {
 		Config struct {
 			Server struct {
-				Host  string    `tlpc:"host"`
-				Ports []float64 `tlpc:"ports"`
-			} `tlpc:"server"`
-		} `tlpc:"config"`
+				Host  string    `tlps:"host"`
+				Ports []float64 `tlps:"ports"`
+			} `tlps:"server"`
+		} `tlps:"config"`
 	}
 
 	err := Unmarshal(input, &cfg)
@@ -439,7 +439,7 @@ func TestUnmarshalTypeMismatch(t *testing.T) {
 	input := []byte(`const port = "not a number";`)
 
 	var cfg struct {
-		Port float64 `tlpc:"port"`
+		Port float64 `tlps:"port"`
 	}
 
 	err := Unmarshal(input, &cfg)
@@ -522,7 +522,7 @@ func TestMarshalPointer(t *testing.T) {
 
 func TestMarshalSlice(t *testing.T) {
 	cfg := struct {
-		Ports []float64 `tlpc:"ports"`
+		Ports []float64 `tlps:"ports"`
 	}{
 		Ports: []float64{8080, 8081, 8082},
 	}
@@ -540,11 +540,11 @@ func TestMarshalSlice(t *testing.T) {
 
 func TestMarshalNestedStruct(t *testing.T) {
 	type ServerConfig struct {
-		Host string  `tlpc:"host"`
-		Port float64 `tlpc:"port"`
+		Host string  `tlps:"host"`
+		Port float64 `tlps:"port"`
 	}
 	type Config struct {
-		Server ServerConfig `tlpc:"server"`
+		Server ServerConfig `tlps:"server"`
 	}
 
 	cfg := Config{
@@ -591,7 +591,7 @@ func TestMarshalMap(t *testing.T) {
 
 func TestMarshalNullPointer(t *testing.T) {
 	cfg := struct {
-		Name *string `tlpc:"name"`
+		Name *string `tlps:"name"`
 	}{
 		Name: nil,
 	}
@@ -645,7 +645,7 @@ func TestRoundTripBasic(t *testing.T) {
 
 func TestRoundTripWithArrays(t *testing.T) {
 	type Config struct {
-		Ports []float64 `tlpc:"ports"`
+		Ports []float64 `tlps:"ports"`
 	}
 
 	original := Config{Ports: []float64{8080, 8081, 8082}}
@@ -674,7 +674,7 @@ func TestRoundTripWithArrays(t *testing.T) {
 
 func TestRoundTripWithNull(t *testing.T) {
 	original := struct {
-		Name *string `tlpc:"name"`
+		Name *string `tlps:"name"`
 	}{
 		Name: nil,
 	}
@@ -685,7 +685,7 @@ func TestRoundTripWithNull(t *testing.T) {
 	}
 
 	var decoded struct {
-		Name *string `tlpc:"name"`
+		Name *string `tlps:"name"`
 	}
 	err = Unmarshal(data, &decoded)
 	if err != nil {
@@ -699,7 +699,7 @@ func TestRoundTripWithNull(t *testing.T) {
 func TestRoundTripWithNonNullPointer(t *testing.T) {
 	name := "Alice"
 	original := struct {
-		Name *string `tlpc:"name"`
+		Name *string `tlps:"name"`
 	}{
 		Name: &name,
 	}
@@ -710,7 +710,7 @@ func TestRoundTripWithNonNullPointer(t *testing.T) {
 	}
 
 	var decoded struct {
-		Name *string `tlpc:"name"`
+		Name *string `tlps:"name"`
 	}
 	err = Unmarshal(data, &decoded)
 	if err != nil {
@@ -730,8 +730,8 @@ func TestDecoder(t *testing.T) {
 	decoder := NewDecoder(strings.NewReader(input))
 
 	var cfg struct {
-		Host string  `tlpc:"host"`
-		Port float64 `tlpc:"port"`
+		Host string  `tlps:"host"`
+		Port float64 `tlps:"port"`
 	}
 
 	err := decoder.Decode(&cfg)
@@ -783,8 +783,8 @@ func TestUnmarshalFile(t *testing.T) {
 	tmpfile.Close()
 
 	var cfg struct {
-		Host string  `tlpc:"host"`
-		Port float64 `tlpc:"port"`
+		Host string  `tlps:"host"`
+		Port float64 `tlps:"port"`
 	}
 
 	err = UnmarshalFile(tmpfile.Name(), &cfg)
@@ -897,7 +897,7 @@ func TestUnmarshalLargeFloat(t *testing.T) {
 	input := []byte(`const big = 999999999999.999;`)
 
 	var cfg struct {
-		Big float64 `tlpc:"big"`
+		Big float64 `tlps:"big"`
 	}
 	err := Unmarshal(input, &cfg)
 	if err != nil {
@@ -912,7 +912,7 @@ func TestUnmarshalScientificNotation(t *testing.T) {
 	input := []byte(`const large = 1e6;`)
 
 	var cfg struct {
-		Large float64 `tlpc:"large"`
+		Large float64 `tlps:"large"`
 	}
 	err := Unmarshal(input, &cfg)
 	if err != nil {
@@ -927,7 +927,7 @@ func TestUnmarshalEmptyArrayIntoFixedArray(t *testing.T) {
 	input := []byte(`const items = [];`)
 
 	var cfg struct {
-		Items [3]string `tlpc:"items"`
+		Items [3]string `tlps:"items"`
 	}
 	err := Unmarshal(input, &cfg)
 	if err != nil {
@@ -945,7 +945,7 @@ func TestUnmarshalArrayOverflowFixedArray(t *testing.T) {
 	input := []byte(`const items = [1, 2, 3, 4, 5];`)
 
 	var cfg struct {
-		Items [3]float64 `tlpc:"items"`
+		Items [3]float64 `tlps:"items"`
 	}
 	err := Unmarshal(input, &cfg)
 	if err == nil {
@@ -961,8 +961,8 @@ func TestUnmarshalReturnStatement(t *testing.T) {
 	`)
 
 	var cfg struct {
-		Host string  `tlpc:"host"`
-		Port float64 `tlpc:"port"`
+		Host string  `tlps:"host"`
+		Port float64 `tlps:"port"`
 	}
 	err := Unmarshal(input, &cfg)
 	if err != nil {
@@ -983,7 +983,7 @@ func TestUnmarshalReturnNonMap(t *testing.T) {
 	`)
 
 	var cfg struct {
-		X float64 `tlpc:"x"`
+		X float64 `tlps:"x"`
 	}
 	err := Unmarshal(input, &cfg)
 	if err == nil {
@@ -1011,7 +1011,7 @@ func TestUnmarshalUnknownConstIgnored(t *testing.T) {
 	`)
 
 	var cfg struct {
-		Known string `tlpc:"known"`
+		Known string `tlps:"known"`
 	}
 	err := Unmarshal(input, &cfg)
 	if err != nil {
@@ -1024,11 +1024,11 @@ func TestUnmarshalUnknownConstIgnored(t *testing.T) {
 
 func TestUnmarshalStructEmbedding(t *testing.T) {
 	type Inner struct {
-		Host string `tlpc:"host"`
+		Host string `tlps:"host"`
 	}
 	type Outer struct {
 		Inner
-		Port float64 `tlpc:"port"`
+		Port float64 `tlps:"port"`
 	}
 
 	input := []byte(`
@@ -1053,7 +1053,7 @@ func TestUnmarshalNegativeNumber(t *testing.T) {
 	input := []byte(`const temp = -10.5;`)
 
 	var cfg struct {
-		Temp float64 `tlpc:"temp"`
+		Temp float64 `tlps:"temp"`
 	}
 	err := Unmarshal(input, &cfg)
 	if err != nil {
@@ -1100,10 +1100,10 @@ func TestErrorContextFormatting(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var cfg struct {
-				Port  float64 `tlpc:"port"`
+				Port  float64 `tlps:"port"`
 				Value struct {
-					Port float64 `tlpc:"port"`
-				} `tlpc:"value"`
+					Port float64 `tlps:"port"`
+				} `tlps:"value"`
 			}
 
 			err := Unmarshal([]byte(tt.input), &cfg)
@@ -1150,7 +1150,7 @@ func TestUnmarshalUnexportedFieldAssignment(t *testing.T) {
 	input := []byte(`const value = { exported: 42, unexported: 10 };`)
 
 	var cfg struct {
-		Value Inner `tlpc:"value"`
+		Value Inner `tlps:"value"`
 	}
 
 	err := Unmarshal(input, &cfg)
@@ -1178,7 +1178,7 @@ func TestUnmarshalSetGoValueUnexportedField(t *testing.T) {
 	input := []byte(`const value = { exported: 42 };`)
 
 	var cfg struct {
-		Value *Inner `tlpc:"value"`
+		Value *Inner `tlps:"value"`
 	}
 
 	err := Unmarshal(input, &cfg)
@@ -1207,7 +1207,7 @@ func TestUnmarshalHyphenatedKeys(t *testing.T) {
 	`)
 
 	var cfg struct {
-		Dependencies map[string]any `tlpc:"dependencies"`
+		Dependencies map[string]any `tlps:"dependencies"`
 	}
 
 	err := Unmarshal(input, &cfg)
@@ -1301,8 +1301,8 @@ func TestRoundTripHyphenatedKeys(t *testing.T) {
 
 func TestMarshalHyphenatedStructField(t *testing.T) {
 	type Config struct {
-		LibA          map[string]any `tlpc:"lib-a"`
-		WebFramework  map[string]any `tlpc:"web-framework"`
+		LibA          map[string]any `tlps:"lib-a"`
+		WebFramework  map[string]any `tlps:"web-framework"`
 	}
 
 	cfg := Config{
@@ -1333,14 +1333,14 @@ func TestUnmarshalHyphenatedKeysIntoStruct(t *testing.T) {
 	`)
 
 	type Dependency struct {
-		Version string `tlpc:"version"`
+		Version string `tlps:"version"`
 	}
 
 	var cfg struct {
 		Config struct {
-			LibA         Dependency `tlpc:"lib-a"`
-			WebFramework Dependency `tlpc:"web-framework"`
-		} `tlpc:"config"`
+			LibA         Dependency `tlps:"lib-a"`
+			WebFramework Dependency `tlps:"web-framework"`
+		} `tlps:"config"`
 	}
 
 	err := Unmarshal(input, &cfg)

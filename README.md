@@ -1,14 +1,14 @@
-# 🌷 tlpconfig
+# 🌷 tlps
 
-> **TulipScript Config Format** - Declarative configuration for modern TulipScript projects
+> **TulipScript Schema Format** - Schema-driven data format for modern TulipScript projects
 
-A type-safe, declarative configuration format that uses `.tlpc` files with a simple, readable syntax based on TulipScript's `const` declarations. Designed as a drop-in replacement for `encoding/json` with enhanced features for configuration management.
+A type-safe, declarative data format that uses `.tlps` files with a simple, readable syntax based on TulipScript's `const` declarations. Designed as a drop-in replacement for `encoding/json` with enhanced features for schema validation and data modeling.
 
 ---
 
-## ✨ Why tlpconfig?
+## ✨ Why tlps?
 
-**tlpconfig** bridges the gap between configuration and code by leveraging TulipScript's natural syntax. Unlike traditional configuration formats, tlpconfig provides:
+**tlps** bridges the gap between data and schema by leveraging TulipScript's natural syntax. Unlike traditional data formats, tlps provides:
 
 - 🎯 **Native TulipScript Integration**: Configuration feels like writing code, not wrestling with syntax
 - 🔒 **Type Safety**: Compile-time guarantees with automatic struct mapping
@@ -21,19 +21,19 @@ A type-safe, declarative configuration format that uses `.tlpc` files with a sim
 ## 📦 Installation
 
 ```bash
-go get github.com/nathansandev/tlpconfig
+go get github.com/nathansandev/tlps
 ```
 
 ---
 
 ## 📄 File Extension
 
-**`.tlpc`** = **Tulipscript** **Config**
+**`.tlps`** = **Tulipscript** **Schema**
 
 | Extension | Purpose |
 |-----------|---------|
 | `.tlp` | Executable TulipScript code |
-| `.tlpc` | Declarative TulipScript configuration |
+| `.tlps` | Schema-driven TulipScript data |
 
 ---
 
@@ -46,19 +46,19 @@ package main
 
 import (
     "fmt"
-    "github.com/nathansandev/tlpconfig"
+    "github.com/nathansandev/tlps"
 )
 
 func main() {
     // Define your config struct
     var config struct {
-        Host     string   `tlpc:"host"`
-        Port     int      `tlpc:"port"`
-        Debug    bool     `tlpc:"debug"`
-        Features []string `tlpc:"features"`
+        Host     string   `tlps:"host"`
+        Port     int      `tlps:"port"`
+        Debug    bool     `tlps:"debug"`
+        Features []string `tlps:"features"`
     }
 
-    // Parse tlpconfig data
+    // Parse tlps data
     data := `
         const host = "localhost";
         const port = 8080;
@@ -66,7 +66,7 @@ func main() {
         const features = ["auth", "logging"];
     `
 
-    err := tlpconfig.Unmarshal([]byte(data), &config)
+    err := tlps.Unmarshal([]byte(data), &config)
     if err != nil {
         panic(err)
     }
@@ -80,13 +80,13 @@ func main() {
 
 ```go
 var config struct {
-    Name    string   `tlpc:"name"`
-    Version string   `tlpc:"version"`
-    Modules []string `tlpc:"modules"`
+    Name    string   `tlps:"name"`
+    Version string   `tlps:"version"`
+    Modules []string `tlps:"modules"`
 }
 
-// Parse from .tlpc file
-err := tlpconfig.UnmarshalFile("project.tlpc", &config)
+// Parse from .tlps file
+err := tlps.UnmarshalFile("project.tlps", &config)
 if err != nil {
     panic(err)
 }
@@ -96,14 +96,14 @@ if err != nil {
 
 ```go
 config := struct {
-    Host string `tlpc:"host"`
-    Port int    `tlpc:"port"`
+    Host string `tlps:"host"`
+    Port int    `tlps:"port"`
 }{
     Host: "localhost",
     Port: 8080,
 }
 
-data, err := tlpconfig.Marshal(&config)
+data, err := tlps.Marshal(&config)
 if err != nil {
     panic(err)
 }
@@ -118,7 +118,7 @@ fmt.Println(string(data))
 
 ## 📖 Supported Syntax
 
-tlpconfig only accepts data declarations:
+tlps accepts data declarations and optional schema definitions:
 
 ```tlpc
 // Primitives
@@ -153,13 +153,13 @@ const config = {
 
 ## 🏷️ Struct Tags
 
-Use the `tlpc` struct tag to map fields to configuration names:
+Use the `tlps` struct tag to map fields to schema names:
 
 ```go
 var config struct {
-    Host     string `tlpc:"host"`        // Maps to "host" const
-    Port     int    `tlpc:"port"`        // Maps to "port" const
-    UserName string `tlpc:"username"`    // Maps to "username" const
+    Host     string `tlps:"host"`        // Maps to "host" const
+    Port     int    `tlps:"port"`        // Maps to "port" const
+    UserName string `tlps:"username"`    // Maps to "username" const
 }
 ```
 
@@ -173,13 +173,13 @@ var config struct {
 ## 📚 API Reference
 
 ### `Unmarshal(data []byte, v any) error`
-Parses tlpconfig data and stores the result in `v`. `v` must be a non-nil pointer to a struct or map.
+Parses tlps data and stores the result in `v`. `v` must be a non-nil pointer to a struct or map.
 
 ### `UnmarshalFile(path string, v any) error`
-Reads and parses a `.tlpc` file.
+Reads and parses a `.tlps` file.
 
 ### `Marshal(v any) ([]byte, error)`
-Returns the tlpconfig encoding of `v`.
+Returns the tlps encoding of `v`.
 
 ### `NewDecoder(r io.Reader) *Decoder`
 Creates a decoder that reads from an input stream.
@@ -191,11 +191,12 @@ Creates an encoder that writes to an output stream.
 
 ## 📊 Comparison
 
-| Feature | tlpconfig | JSON | YAML | TOML |
-|---------|-----------|------|------|------|
+| Feature | tlps | JSON | YAML | TOML |
+|---------|------|------|------|------|
 | Comments | ✅ Yes | ❌ No | ✅ Yes | ✅ Yes |
 | Trailing commas | ✅ Yes | ❌ No | N/A | N/A |
 | TulipScript syntax | ✅ Yes | ❌ No | ❌ No | ❌ No |
+| Schema validation | ✅ Yes | ❌ No | ❌ No | ❌ No |
 | Unambiguous types | ✅ Yes | ⚠️ Number/float | ⚠️ Number/float | ✅ Yes |
 | Clear error messages | ✅ Yes | ⚠️ No | ⚠️ No | ✅ Yes |
 | Go struct tags | ✅ Yes | ✅ Yes | ⚠️ Limited | ✅ Yes |
@@ -206,4 +207,4 @@ Creates an encoder that writes to an output stream.
 ## 🔗 Project Links
 
 - **[TulipScript](https://github.com/nathansandev/tulipscript)** - Main language repository
-- **[Garden](https://github.com/nathansandev/tulipscript/tree/main/cmd/garden)** - Package manager powered by tlpconfig
+- **[Garden](https://github.com/nathansandev/tulipscript/tree/main/cmd/garden)** - Package manager powered by tlps

@@ -1,7 +1,7 @@
-// Package tlpconfig provides a lightweight, single-pass parser for .tlpconfig configuration files.
+// Package tlps provides a lightweight, single-pass parser for .tlps schema data files.
 //
 // It implements a data-only subset of TulipScript syntax, enabling developers
-// to use TulipScript's configuration syntax without the full language runtime.
+// to use TulipScript's schema syntax without the full language runtime.
 //
 // The parser performs zero intermediate allocations: tokens are consumed from
 // the lexer and directly converted into Go values via reflection in a single pass.
@@ -61,10 +61,10 @@
 // Use pointer types to represent nullable fields (TulipScript's Type? convention):
 //
 //	type Config struct {
-//	    Name     *string  `tlpc:"name"`      // null → nil
-//	    Port     *float64 `tlpc:"port"`      // null → nil
-//	    Enabled  *bool    `tlpc:"enabled"`   // null → nil
-//	    Required  string  `tlpc:"required"`  // null → error
+//	    Name     *string  `tlps:"name"`      // null → nil
+//	    Port     *float64 `tlps:"port"`      // null → nil
+//	    Enabled  *bool    `tlps:"enabled"`   // null → nil
+//	    Required  string  `tlps:"required"`  // null → error
 //	}
 //
 // In config files:
@@ -78,11 +78,11 @@
 // All errors include source context with line/column and caret marker:
 //
 //	const port = "not a number";
-//	tlpc: 1:12: cannot set string into float64
+//	tlps: 1:12: cannot set string into float64
 //
 //	   1 | const port = "not a number";
 //	                 ^
-package tlpconfig
+package tlps
 
 import (
 	"bytes"
@@ -98,17 +98,17 @@ import (
 // Public API
 // ---------------------------------------------------------------------------
 
-// Unmarshal parses .tlpconfig configuration data and stores the result in the value
+// Unmarshal parses .tlps schema data and stores the result in the value
 // pointed to by v. The value must be a non-nil pointer to a struct or map.
 //
-// Struct fields are matched by const declaration name using the "tlpc" struct tag
+// Struct fields are matched by const declaration name using the "tlps" struct tag
 // or by converting the name to PascalCase.
 //
 //	var config struct {
-//	    Host string `tlpc:"host"`
-//	    Port float64 `tlpc:"port"`  // Use float64 for number type
+//	    Host string `tlps:"host"`
+//	    Port float64 `tlps:"port"`  // Use float64 for number type
 //	}
-//	err := tlpconfig.Unmarshal([]byte(`const host = "localhost"; const port = 8080;`), &config)
+//	err := tlps.Unmarshal([]byte(`const host = "localhost"; const port = 8080;`), &config)
 func Unmarshal(data []byte, v any) error {
 	rv := reflect.ValueOf(v)
 	if rv.Kind() != reflect.Pointer || rv.IsNil() {
@@ -119,18 +119,18 @@ func Unmarshal(data []byte, v any) error {
 	return d.decode(rv)
 }
 
-// UnmarshalFile reads and parses a .tlpconfig configuration file.
+// UnmarshalFile reads and parses a .tlps schema file.
 func UnmarshalFile(path string, v any) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("tlpc: %w", err)
+		return fmt.Errorf("tlps: %w", err)
 	}
 	return Unmarshal(data, v)
 }
 
-// Marshal returns the .tlpconfig encoding of v.
+// Marshal returns the .tlps encoding of v.
 //
-// Struct fields are encoded as const declarations using the "tlpc" struct tag
+// Struct fields are encoded as const declarations using the "tlps" struct tag
 // or by converting the field name to kebab-case.
 func Marshal(v any) ([]byte, error) {
 	rv := reflect.ValueOf(v)
@@ -154,7 +154,7 @@ func Marshal(v any) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// Decoder reads and decodes .tlpconfig values from an input stream.
+// Decoder reads and decodes .tlps values from an input stream.
 type Decoder struct {
 	r io.Reader
 }
@@ -164,17 +164,17 @@ func NewDecoder(r io.Reader) *Decoder {
 	return &Decoder{r: r}
 }
 
-// Decode reads the next .tlpconfig configuration from the input stream
+// Decode reads the next .tlps schema data from the input stream
 // and stores it in the value pointed to by v.
 func (d *Decoder) Decode(v any) error {
 	data, err := io.ReadAll(d.r)
 	if err != nil {
-		return fmt.Errorf("tlpc: %w", err)
+		return fmt.Errorf("tlps: %w", err)
 	}
 	return Unmarshal(data, v)
 }
 
-// Encoder writes .tlpconfig encoding of values to an output stream.
+// Encoder writes .tlps encoding of values to an output stream.
 type Encoder struct {
 	w io.Writer
 }
@@ -184,7 +184,7 @@ func NewEncoder(w io.Writer) *Encoder {
 	return &Encoder{w: w}
 }
 
-// Encode writes the .tlpconfig encoding of v to the stream.
+// Encode writes the .tlps encoding of v to the stream.
 func (e *Encoder) Encode(v any) error {
 	data, err := Marshal(v)
 	if err != nil {
@@ -205,12 +205,12 @@ type InvalidUnmarshalError struct {
 
 func (e *InvalidUnmarshalError) Error() string {
 	if e.Type == nil {
-		return "tlpc: Unmarshal(nil)"
+		return "tlps: Unmarshal(nil)"
 	}
 	if e.Type.Kind() != reflect.Pointer {
-		return fmt.Sprintf("tlpc: Unmarshal(non-pointer %s)", e.Type)
+		return fmt.Sprintf("tlps: Unmarshal(non-pointer %s)", e.Type)
 	}
-	return fmt.Sprintf("tlpc: Unmarshal(nil %s)", e.Type)
+	return fmt.Sprintf("tlps: Unmarshal(nil %s)", e.Type)
 }
 
 // InvalidMarshalError describes an invalid argument passed to Marshal.
@@ -220,9 +220,9 @@ type InvalidMarshalError struct {
 
 func (e *InvalidMarshalError) Error() string {
 	if e.Type == nil {
-		return "tlpc: Marshal(nil)"
+		return "tlps: Marshal(nil)"
 	}
-	return fmt.Sprintf("tlpc: Marshal(invalid type %s)", e.Type)
+	return fmt.Sprintf("tlps: Marshal(invalid type %s)", e.Type)
 }
 
 // ---------------------------------------------------------------------------
@@ -248,20 +248,20 @@ func marshalTopLevel(rv reflect.Value, buf *bytes.Buffer) error {
 		}
 	case reflect.Map:
 		if rv.IsNil() {
-			return fmt.Errorf("tlpc: cannot marshal nil map")
+			return fmt.Errorf("tlps: cannot marshal nil map")
 		}
 		iter := rv.MapRange()
 		for iter.Next() {
 			key := iter.Key()
 			if key.Kind() != reflect.String {
-				return fmt.Errorf("tlpc: map keys must be strings")
+				return fmt.Errorf("tlps: map keys must be strings")
 			}
 			if err := writeConst(key.String(), iter.Value(), buf); err != nil {
 				return err
 			}
 		}
 	default:
-		return fmt.Errorf("tlpc: cannot marshal %s (must be struct or map with string keys)", rv.Kind())
+		return fmt.Errorf("tlps: cannot marshal %s (must be struct or map with string keys)", rv.Kind())
 	}
 	return nil
 }
@@ -312,7 +312,7 @@ func writeConst(name string, rv reflect.Value, buf *bytes.Buffer) error {
 	case reflect.Map:
 		return writeMapConst(name, rv, buf, "")
 	default:
-		return fmt.Errorf("tlpc: unsupported type %s", rv.Kind())
+		return fmt.Errorf("tlps: unsupported type %s", rv.Kind())
 	}
 	return nil
 }
@@ -389,7 +389,7 @@ func writeElement(rv reflect.Value, buf *bytes.Buffer) error {
 	case reflect.Map:
 		return writeInlineMap(rv, buf, "")
 	default:
-		return fmt.Errorf("tlpc: unsupported element type %s", rv.Kind())
+		return fmt.Errorf("tlps: unsupported element type %s", rv.Kind())
 	}
 	return nil
 }
