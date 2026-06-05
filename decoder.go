@@ -14,11 +14,73 @@ import (
 
 const maxFieldMapCacheSize = 128
 
+// structDefinition holds the schema of a user-defined struct.
+type structDefinition struct {
+	name     string         // Struct name (e.g., "Weapon")
+	defaults map[string]any // Default values per field
+}
+
+// structRegistry tracks all struct definitions declared in a single tlps file.
+type structRegistry struct {
+	definitions map[string]*structDefinition
+}
+
+// newStructRegistry creates an empty struct registry.
+func newStructRegistry() *structRegistry {
+	return &structRegistry{
+		definitions: make(map[string]*structDefinition),
+	}
+}
+
+// lookup returns the struct definition for the given name, or nil if not found.
+func (r *structRegistry) lookup(name string) *structDefinition {
+	if r == nil {
+		return nil
+	}
+	return r.definitions[name]
+}
+
+// add stores a new struct definition in the registry.
+func (r *structRegistry) add(def *structDefinition) {
+	r.definitions[def.name] = def
+}
+
+// hasField returns true if the named struct has a field with the given name.
+func (d *structDefinition) hasField(name string) bool {
+	_, ok := d.defaults[name]
+	return ok
+}
+
+// cloneValue returns a deep copy of the value for complex types ([]any and
+// map[string]any) so that distinct struct instantiations don't share
+// mutable backing storage. Scalars and nil are returned as-is.
+func cloneValue(v any) any {
+	switch val := v.(type) {
+	case []any:
+		out := make([]any, len(val))
+		for i, elem := range val {
+			out[i] = cloneValue(elem)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(val))
+		for k, elem := range val {
+			out[k] = cloneValue(elem)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
 // decodeError represents an error during single-pass decoding.
 type decodeError struct {
 	pos     token.Position
 	msg     string
 	context string
+	// sentinel, when non-nil, lets callers identify the error category
+	// via errors.Is (e.g., errors.Is(err, ErrUnknownField)).
+	sentinel error
 }
 
 func (e *decodeError) Error() string {
@@ -26,6 +88,11 @@ func (e *decodeError) Error() string {
 		return fmt.Sprintf("tlps: %s: %s\n\n%s", e.pos, e.msg, e.context)
 	}
 	return fmt.Sprintf("tlps: %s: %s", e.pos, e.msg)
+}
+
+// Unwrap exposes the sentinel so errors.Is can match it.
+func (e *decodeError) Unwrap() error {
+	return e.sentinel
 }
 
 // decoder performs single-pass decoding: tokenize → validate → populate Go value.
@@ -39,6 +106,7 @@ type decoder struct {
 	returnTarget string         // Which const to return (from "return <name>")
 	input        string         // Original input for error context
 	fieldMapCache map[reflect.Type]map[string]int // Cache for struct field maps
+	structDefs   *structRegistry                   // User-defined struct schemas
 }
 
 // newDecoder creates a single-pass decoder for the given input.
@@ -51,6 +119,7 @@ func newDecoder(input string) *decoder {
 		parsedConsts: make(map[string]any),
 		input:        input,
 		fieldMapCache: make(map[reflect.Type]map[string]int),
+		structDefs:   newStructRegistry(),
 	}
 	d.nextToken()
 	d.nextToken()
@@ -68,6 +137,19 @@ func (d *decoder) newDecodeError(pos token.Position, format string, args ...any)
 		pos:     pos,
 		msg:     fmt.Sprintf(format, args...),
 		context: d.extractErrorContext(pos),
+	}
+}
+
+// newTaggedError creates a decodeError bound to a sentinel so callers can
+// identify the error category with errors.Is. The human-readable format
+// string and the surrounding context line are preserved exactly as in
+// newDecodeError.
+func (d *decoder) newTaggedError(pos token.Position, sentinel error, format string, args ...any) *decodeError {
+	return &decodeError{
+		pos:      pos,
+		msg:      fmt.Sprintf(format, args...),
+		context:  d.extractErrorContext(pos),
+		sentinel: sentinel,
 	}
 }
 
@@ -134,11 +216,16 @@ func (d *decoder) decode(rv reflect.Value) error {
 
 // decodeStruct decodes const declarations directly into struct fields.
 func (d *decoder) decodeStruct(rv reflect.Value) error {
-	// Phase 1: Parse all const declarations and collect values
+	// Single pass: structs and consts are processed in source order.
+	// Structs must be defined before they are instantiated.
 	for d.curToken.Type != token.EOF {
 		switch d.curToken.Type {
 		case token.CONST:
 			if err := d.parseConstToMap(); err != nil {
+				return err
+			}
+		case token.STRUCT:
+			if err := d.parseStructDefinition(); err != nil {
 				return err
 			}
 		case token.RETURN:
@@ -146,7 +233,7 @@ func (d *decoder) decodeStruct(rv reflect.Value) error {
 				return err
 			}
 		default:
-			d.addError("expected const declaration or return statement, got %s", d.curToken.Type)
+			d.addError("expected const declaration, struct definition, or return statement, got %s", d.curToken.Type)
 			return d.firstError()
 		}
 
@@ -190,11 +277,15 @@ func (d *decoder) decodeMap(rv reflect.Value) error {
 		return d.newDecodeError(d.curToken.Position, "map key type must be string")
 	}
 
-	// Phase 1: Parse all const declarations and collect values
+	// Single pass: structs and consts are processed in source order.
 	for d.curToken.Type != token.EOF {
 		switch d.curToken.Type {
 		case token.CONST:
 			if err := d.parseConstToMap(); err != nil {
+				return err
+			}
+		case token.STRUCT:
+			if err := d.parseStructDefinition(); err != nil {
 				return err
 			}
 		case token.RETURN:
@@ -202,7 +293,7 @@ func (d *decoder) decodeMap(rv reflect.Value) error {
 				return err
 			}
 		default:
-			d.addError("expected const declaration or return statement, got %s", d.curToken.Type)
+			d.addError("expected const declaration, struct definition, or return statement, got %s", d.curToken.Type)
 			return d.firstError()
 		}
 
@@ -248,6 +339,12 @@ func (d *decoder) addError(format string, args ...any) {
 
 // parseValue parses a literal value and returns it as a native Go value.
 func (d *decoder) parseValue() (any, error) {
+	// Detect struct instantiation first: StructName{...}
+	// This must be checked before map parsing so the schema is enforced.
+	if structName := d.detectStructInstantiation(); structName != "" {
+		return d.parseStructInstantiation(structName)
+	}
+
 	switch d.curToken.Type {
 	case token.STRING:
 		return d.curToken.Literal, nil
@@ -269,6 +366,23 @@ func (d *decoder) parseValue() (any, error) {
 		return d.parseArrayValue()
 	case token.LBRACE:
 		return d.parseObjectValue()
+	case token.IDENT:
+		// If an IDENT is followed by '{' the user likely tried to
+		// instantiate an unknown struct. Surface a clearer error.
+		if d.peekIs(token.LBRACE) {
+			return nil, d.newTaggedError(
+				d.curToken.Position,
+				ErrUnknownStruct,
+				"unknown struct type '%s' (no struct definition found)",
+				d.curToken.Literal,
+			)
+		}
+		return nil, d.newDecodeError(
+			d.curToken.Position,
+			"expected literal value, got %s (%q)",
+			d.curToken.Type,
+			d.curToken.Literal,
+		)
 	default:
 		return nil, d.newDecodeError(
 			d.curToken.Position,
@@ -471,7 +585,7 @@ func (d *decoder) curPos() token.Position {
 
 // fieldTagName returns the configuration key name for a struct field.
 func fieldTagName(field reflect.StructField) string {
-	return field.Tag.Get("tlpc")
+	return field.Tag.Get("tlps")
 }
 
 // resolveField returns the reflect.Value for a named field in a struct.
@@ -635,12 +749,255 @@ func (d *decoder) buildFieldMapRecursive(rt reflect.Type, m map[string]int) {
 	}
 }
 
+// detectStructInstantiation checks whether the current token starts a
+// struct instantiation (e.g., Weapon{...}). It returns the struct name when
+// the pattern is recognized, otherwise an empty string. Whitespace and
+// newlines between the identifier and '{' are tolerated.
+func (d *decoder) detectStructInstantiation() string {
+	if d.curToken.Type != token.IDENT {
+		return ""
+	}
+
+	structName := d.curToken.Literal
+
+	// Must be a known struct type
+	if d.structDefs.lookup(structName) == nil {
+		return ""
+	}
+
+	// The token immediately after the identifier must be '{'
+	if !d.peekIs(token.LBRACE) {
+		return ""
+	}
+
+	return structName
+}
+
+// parseStructInstantiation parses: StructName{field = value, field = value}
+// The current token must be the struct name IDENT. On success, the returned
+// map contains the struct defaults merged with the user-provided overrides.
+func (d *decoder) parseStructInstantiation(structName string) (map[string]any, error) {
+	def := d.structDefs.lookup(structName)
+	if def == nil {
+		return nil, d.newTaggedError(
+			d.curToken.Position,
+			ErrUnknownStruct,
+			"unknown struct type '%s'",
+			structName,
+		)
+	}
+
+	// Consume '{'
+	if !d.expectPeek(token.LBRACE) {
+		return nil, d.firstError()
+	}
+	// Move into the body
+	d.nextToken()
+
+	// Start with the struct's defaults; user overrides merge on top.
+	// Defaults are deep-copied so two instantiations don't share the
+	// same backing slice/map (which would let one mutate the other).
+	result := make(map[string]any, len(def.defaults))
+	for k, v := range def.defaults {
+		result[k] = cloneValue(v)
+	}
+
+	// Empty instantiation: StructName{}
+	if d.curToken.Type == token.RBRACE {
+		return result, nil
+	}
+
+	// Parse field overrides
+	for {
+		// Expect field name
+		if d.curToken.Type != token.IDENT {
+			return nil, d.newDecodeError(
+				d.curToken.Position,
+				"expected field name in struct instantiation, got %s",
+				d.curToken.Type,
+			)
+		}
+		fieldName := d.curToken.Literal
+
+		// Validate the field is defined in the struct schema
+		if !def.hasField(fieldName) {
+			return nil, d.newTaggedError(
+				d.curToken.Position,
+				ErrUnknownField,
+				"field '%s' not defined in struct '%s'",
+				fieldName,
+				structName,
+			)
+		}
+
+		// Expect '='
+		if !d.expectPeek(token.ASSIGN) {
+			return nil, d.firstError()
+		}
+		d.nextToken() // move past '='
+
+		// Parse the field value (recursively supports nested struct
+		// instantiation, arrays, maps, and literals)
+		value, err := d.parseValue()
+		if err != nil {
+			return nil, err
+		}
+
+		result[fieldName] = value
+
+		// Expect ',' (continuation) or '}' (end)
+		if d.peekIs(token.RBRACE) {
+			d.nextToken() // move to '}'
+			break
+		}
+		if !d.expectPeek(token.COMMA) {
+			return nil, d.firstError()
+		}
+		d.nextToken() // move past ',' to the next field or '}'
+
+		// Allow trailing comma
+		if d.curToken.Type == token.RBRACE {
+			break
+		}
+	}
+
+	return result, nil
+}
+
+// parseStructDefinition parses a struct definition of the form:
+//
+//	struct Name { field = default; field = default }
+//
+// The current token must be the STRUCT keyword (caller guarantees this via
+// the dispatch switch in decodeStruct/decodeMap). On success, the definition
+// is stored in d.structDefs.
+func (d *decoder) parseStructDefinition() error {
+	// Expect struct name (IDENT)
+	if !d.expectPeek(token.IDENT) {
+		return d.firstError()
+	}
+	structName := d.curToken.Literal
+
+	// Reject duplicate struct definitions. The decoder is single-pass:
+	// the first definition seen wins; any subsequent definition with
+	// the same name is reported as a duplicate.
+	if d.structDefs.lookup(structName) != nil {
+		return d.newTaggedError(
+			d.curToken.Position,
+			ErrDuplicateStructDefinition,
+			"duplicate struct definition: '%s'",
+			structName,
+		)
+	}
+
+	// Check for conflict with an existing const
+	if d.declared[structName] {
+		return d.newTaggedError(
+			d.curToken.Position,
+			ErrStructConstConflict,
+			"struct name '%s' conflicts with existing const",
+			structName,
+		)
+	}
+
+	// Expect '{'
+	if !d.expectPeek(token.LBRACE) {
+		return d.firstError()
+	}
+	// Move into the body (current token = first token after '{')
+	d.nextToken()
+
+	def := &structDefinition{
+		name:     structName,
+		defaults: make(map[string]any),
+	}
+
+	// Empty struct body: { }
+	if d.curToken.Type == token.RBRACE {
+		d.structDefs.add(def)
+		// Mark struct name as reserved so a const can't reuse it later
+		d.declared[structName] = true
+		return nil
+	}
+
+	// Parse field definitions
+	for d.curToken.Type != token.RBRACE {
+		// Expect field name
+		if d.curToken.Type != token.IDENT {
+			return d.newDecodeError(
+				d.curToken.Position,
+				"expected field name in struct definition, got %s",
+				d.curToken.Type,
+			)
+		}
+		fieldName := d.curToken.Literal
+
+		// Check for duplicate field name
+		if def.hasField(fieldName) {
+			return d.newTaggedError(
+				d.curToken.Position,
+				ErrDuplicateField,
+				"duplicate field '%s' in struct '%s'",
+				fieldName,
+				structName,
+			)
+		}
+
+		// Expect '='
+		if !d.expectPeek(token.ASSIGN) {
+			return d.firstError()
+		}
+		d.nextToken() // move past '=' into the default value
+
+		// Parse default value (any literal: string, number, bool, null,
+		// array, object, or nested struct instantiation)
+		defaultValue, err := d.parseValue()
+		if err != nil {
+			return err
+		}
+
+		def.defaults[fieldName] = defaultValue
+
+		// Expect ';' (continuation) or '}' (end of definition)
+		if d.peekIs(token.SEMICOLON) {
+			d.nextToken() // move to ';'
+			d.nextToken() // move past ';' to next field or '}'
+		} else if d.peekIs(token.RBRACE) {
+			d.nextToken() // move to '}'
+			break
+		} else {
+			return d.newDecodeError(
+				d.curToken.Position,
+				"expected ';' or '}' after struct field, got %s",
+				d.peekToken.Type,
+			)
+		}
+	}
+
+	// Register the definition
+	d.structDefs.add(def)
+	// Mark struct name as reserved so a const can't reuse it later
+	d.declared[structName] = true
+	return nil
+}
+
 // parseConstToMap parses a const declaration and stores it in parsedConsts map.
 func (d *decoder) parseConstToMap() error {
 	if !d.expectPeek(token.IDENT) {
 		return d.firstError()
 	}
 	name := d.curToken.Literal
+
+	// If a struct with this name was declared earlier, surface a
+	// name-conflict error rather than the generic "duplicate" message.
+	if d.structDefs.lookup(name) != nil {
+		return d.newTaggedError(
+			d.curToken.Position,
+			ErrStructConstConflict,
+			"const name '%s' conflicts with existing struct definition",
+			name,
+		)
+	}
 
 	if d.declared[name] {
 		return d.newDecodeError(

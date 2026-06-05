@@ -30,6 +30,7 @@ const (
 
 	// Keywords
 	CONST  // const
+	STRUCT // struct
 	RETURN // return
 )
 
@@ -86,6 +87,8 @@ func (tt TokenType) String() string {
 		return "]"
 	case CONST:
 		return "CONST"
+	case STRUCT:
+		return "STRUCT"
 	case RETURN:
 		return "RETURN"
 	default:
@@ -95,6 +98,7 @@ func (tt TokenType) String() string {
 
 var keywords = map[string]TokenType{
 	"const":  CONST,
+	"struct": STRUCT,
 	"return": RETURN,
 	"true":   BOOLEAN,
 	"false":  BOOLEAN,

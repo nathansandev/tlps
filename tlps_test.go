@@ -1397,3 +1397,459 @@ func TestUnmarshalMixedKeyStyles(t *testing.T) {
 		t.Errorf("web-framework = %v, want value3", configObj["web-framework"])
 	}
 }
+
+// --- Struct Definition Tests (P4-T1) ---
+
+type structDefWeapon struct {
+	Name   string  `tlps:"name"`
+	Damage float64 `tlps:"damage"`
+	Rarity string  `tlps:"rarity"`
+}
+
+type structDefPoint struct {
+	X float64 `tlps:"x"`
+	Y float64 `tlps:"y"`
+}
+
+type structDefStats struct {
+	Health float64 `tlps:"health"`
+	Mana   float64 `tlps:"mana"`
+}
+
+type structDefPlayer struct {
+	Name  string         `tlps:"name"`
+	Stats structDefStats `tlps:"stats"`
+}
+
+func TestUnmarshalStructDefinition(t *testing.T) {
+	// Happy-path cases: each input must parse into an empty struct{}
+	// without error. The list is data-driven so adding a new variant
+	// is a one-line change.
+	okCases := []struct {
+		name  string
+		input string
+	}{
+		{"empty struct", `struct Empty {}`},
+		{"single field with default", `struct Point { x = 0 }`},
+		{"multiple fields with semicolons", `struct Weapon { name = ""; damage = 0; rarity = "common" }`},
+		{"multiple fields without trailing semicolon", `struct Point { x = 0; y = 0 }`},
+		{"field with string default", `struct W { name = "sword" }`},
+		{"field with number default", `struct W { damage = 99.5 }`},
+		{"field with bool default", `struct W { enabled = false }`},
+		{"field with null default", `struct W { value = null }`},
+		{"field with array default", `struct W { items = [1, 2, 3] }`},
+		{"field with map default", `struct W { meta = { version: "1.0" } }`},
+		{"nested struct default", `
+			struct Stats { health = 100; mana = 50 }
+			struct Player { name = "Hero"; stats = Stats{} }
+		`},
+	}
+	for _, tc := range okCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg struct{}
+			assertUnmarshalOK(t, tc.input, &cfg)
+		})
+	}
+
+	// Error cases: each input must produce a specific structural error
+	// identified by a sentinel. For errors without a sentinel (missing
+	// name, missing brace, etc.) the test just asserts that *some* error
+	// is returned.
+	errCases := []struct {
+		name     string
+		input    string
+		sentinel error
+	}{
+		{"duplicate field", `struct Bad { x = 1; x = 2 }`, ErrDuplicateField},
+		{"duplicate struct definition", `
+			struct Weapon { name = "" }
+			struct Weapon { damage = 0 }
+		`, ErrDuplicateStructDefinition},
+		{"missing struct name", `struct { x = 0 }`, nil},
+		{"missing opening brace", `struct Weapon x = 0 }`, nil},
+		{"missing field name", `struct W { = 0 }`, nil},
+	}
+	for _, tc := range errCases {
+		t.Run("error/"+tc.name, func(t *testing.T) {
+			var cfg struct{}
+			_ = assertUnmarshalError(t, tc.input, &cfg, tc.sentinel)
+		})
+	}
+}
+
+// --- Struct Instantiation Tests (P4-T2) ---
+
+func TestUnmarshalStructInstantiation(t *testing.T) {
+	type pointCfg struct {
+		P structDefPoint `tlps:"p"`
+	}
+
+	t.Run("empty instantiation uses all defaults", func(t *testing.T) {
+		input := `
+			struct Point { x = 0; y = 0 }
+			const p = Point{}
+		`
+		var cfg pointCfg
+		assertUnmarshalOK(t, input, &cfg)
+		if cfg.P.X != 0 || cfg.P.Y != 0 {
+			t.Errorf("defaults not applied: got X=%v, Y=%v, want 0, 0", cfg.P.X, cfg.P.Y)
+		}
+	})
+
+	t.Run("full override", func(t *testing.T) {
+		input := `
+			struct Point { x = 0; y = 0 }
+			const p = Point{x = 10, y = 20}
+		`
+		var cfg pointCfg
+		assertUnmarshalOK(t, input, &cfg)
+		if cfg.P.X != 10 || cfg.P.Y != 20 {
+			t.Errorf("overrides not applied: got X=%v, Y=%v, want 10, 20", cfg.P.X, cfg.P.Y)
+		}
+	})
+
+	t.Run("partial override keeps missing defaults", func(t *testing.T) {
+		input := `
+			struct Point { x = 0; y = 0 }
+			const p = Point{x = 10}
+		`
+		var cfg pointCfg
+		assertUnmarshalOK(t, input, &cfg)
+		if cfg.P.X != 10 {
+			t.Errorf("x not set: got X=%v, want 10", cfg.P.X)
+		}
+		if cfg.P.Y != 0 {
+			t.Errorf("y should be default: got Y=%v, want 0", cfg.P.Y)
+		}
+	})
+
+	t.Run("struct with string and number defaults", func(t *testing.T) {
+		input := `
+			struct Weapon { name = ""; damage = 0; rarity = "common" }
+			const w = Weapon{name = "Excalibur", damage = 99.5}
+		`
+		var cfg struct {
+			W structDefWeapon `tlps:"w"`
+		}
+		assertUnmarshalOK(t, input, &cfg)
+		if cfg.W.Name != "Excalibur" {
+			t.Errorf("Name = %q, want %q", cfg.W.Name, "Excalibur")
+		}
+		if cfg.W.Damage != 99.5 {
+			t.Errorf("Damage = %v, want 99.5", cfg.W.Damage)
+		}
+		if cfg.W.Rarity != "common" {
+			t.Errorf("Rarity = %q, want %q (default)", cfg.W.Rarity, "common")
+		}
+	})
+
+	t.Run("error unknown field", func(t *testing.T) {
+		input := `
+			struct Point { x = 0; y = 0 }
+			const p = Point{z = 5}
+		`
+		var cfg pointCfg
+		_ = assertUnmarshalError(t, input, &cfg, ErrUnknownField)
+	})
+
+	t.Run("error unknown struct type", func(t *testing.T) {
+		input := `const p = UnknownType{x = 1}`
+		var cfg pointCfg
+		_ = assertUnmarshalError(t, input, &cfg, ErrUnknownStruct)
+	})
+
+	t.Run("nested struct instantiation", func(t *testing.T) {
+		input := `
+			struct Stats { health = 100; mana = 50 }
+			struct Player { name = "Hero"; stats = Stats{} }
+			const p = Player{name = "Conan", stats = Stats{health = 200, mana = 80}}
+		`
+		var cfg struct {
+			P structDefPlayer `tlps:"p"`
+		}
+		assertUnmarshalOK(t, input, &cfg)
+		if cfg.P.Name != "Conan" {
+			t.Errorf("Name = %q, want 'Conan'", cfg.P.Name)
+		}
+		if cfg.P.Stats.Health != 200 {
+			t.Errorf("Stats.Health = %v, want 200", cfg.P.Stats.Health)
+		}
+		if cfg.P.Stats.Mana != 80 {
+			t.Errorf("Stats.Mana = %v, want 80", cfg.P.Stats.Mana)
+		}
+	})
+
+	t.Run("struct instantiation in array", func(t *testing.T) {
+		input := `
+			struct Point { x = 0; y = 0 }
+			const points = [Point{x = 1, y = 2}, Point{x = 3, y = 4}]
+		`
+		var cfg struct {
+			Points []structDefPoint `tlps:"points"`
+		}
+		assertUnmarshalOK(t, input, &cfg)
+		if len(cfg.Points) != 2 {
+			t.Fatalf("expected 2 points, got %d", len(cfg.Points))
+		}
+		if cfg.Points[0].X != 1 || cfg.Points[0].Y != 2 {
+			t.Errorf("Points[0] = %+v, want {1, 2}", cfg.Points[0])
+		}
+		if cfg.Points[1].X != 3 || cfg.Points[1].Y != 4 {
+			t.Errorf("Points[1] = %+v, want {3, 4}", cfg.Points[1])
+		}
+	})
+
+	t.Run("struct instantiation as object value", func(t *testing.T) {
+		// Anonymous maps use ':' for keys; struct instantiations inside use
+		// '='. The two are distinct in the lexer.
+		input := `
+			struct Point { x = 0; y = 0 }
+			const c = { pos: Point{x = 10, y = 20} }
+		`
+		var cfg struct {
+			C struct {
+				Pos structDefPoint `tlps:"pos"`
+			} `tlps:"c"`
+		}
+		assertUnmarshalOK(t, input, &cfg)
+		if cfg.C.Pos.X != 10 || cfg.C.Pos.Y != 20 {
+			t.Errorf("Pos = %+v, want {10, 20}", cfg.C.Pos)
+		}
+	})
+
+	t.Run("struct instantiation with extra whitespace", func(t *testing.T) {
+		input := `
+			struct Point { x = 0; y = 0 }
+			const p = Point   {   x = 5  ,   y = 7   }
+		`
+		var cfg pointCfg
+		assertUnmarshalOK(t, input, &cfg)
+		if cfg.P.X != 5 || cfg.P.Y != 7 {
+			t.Errorf("Point = %+v, want {5, 7}", cfg.P)
+		}
+	})
+
+	t.Run("trailing comma in instantiation", func(t *testing.T) {
+		input := `
+			struct Point { x = 0; y = 0 }
+			const p = Point{x = 1, y = 2,}
+		`
+		var cfg pointCfg
+		assertUnmarshalOK(t, input, &cfg)
+		if cfg.P.X != 1 || cfg.P.Y != 2 {
+			t.Errorf("Point = %+v, want {1, 2}", cfg.P)
+		}
+	})
+}
+
+// --- Backward Compatibility Tests (P4-T3) ---
+
+func TestUnmarshalBackwardCompatibility(t *testing.T) {
+	t.Run("anonymous map syntax unchanged", func(t *testing.T) {
+		input := `const server = { host: "localhost", port: 8080 };`
+		var cfg struct {
+			Server struct {
+				Host string  `tlps:"host"`
+				Port float64 `tlps:"port"`
+			} `tlps:"server"`
+		}
+		assertUnmarshalOK(t, input, &cfg)
+		if cfg.Server.Host != "localhost" {
+			t.Errorf("Server.Host = %q, want 'localhost'", cfg.Server.Host)
+		}
+		if cfg.Server.Port != 8080 {
+			t.Errorf("Server.Port = %v, want 8080", cfg.Server.Port)
+		}
+	})
+
+	t.Run("file with only consts and no structs", func(t *testing.T) {
+		input := `
+			const host = "example.com";
+			const port = 443;
+			const tls = true;
+		`
+		var cfg struct {
+			Host string `tlps:"host"`
+			Port float64 `tlps:"port"`
+			TLS  bool   `tlps:"tls"`
+		}
+		assertUnmarshalOK(t, input, &cfg)
+		if cfg.Host != "example.com" || cfg.Port != 443 || !cfg.TLS {
+			t.Errorf("config = %+v", cfg)
+		}
+	})
+
+	t.Run("mixed structs and anonymous maps", func(t *testing.T) {
+		input := `
+			struct Weapon { name = ""; damage = 0 }
+			const w1 = Weapon{name = "Sword", damage = 10};
+			const w2 = { name: "Axe", damage: 5 };
+		`
+		type Weapon struct {
+			Name   string  `tlps:"name"`
+			Damage float64 `tlps:"damage"`
+		}
+		var cfg struct {
+			W1 Weapon `tlps:"w1"`
+			W2 Weapon `tlps:"w2"`
+		}
+		assertUnmarshalOK(t, input, &cfg)
+		if cfg.W1.Name != "Sword" || cfg.W1.Damage != 10 {
+			t.Errorf("W1 = %+v, want {Sword, 10}", cfg.W1)
+		}
+		if cfg.W2.Name != "Axe" || cfg.W2.Damage != 5 {
+			t.Errorf("W2 = %+v, want {Axe, 5}", cfg.W2)
+		}
+	})
+
+	t.Run("struct before const", func(t *testing.T) {
+		input := `
+			struct Weapon { name = ""; damage = 0 }
+			const w = Weapon{name = "Sword", damage = 10}
+		`
+		type Weapon struct {
+			Name   string  `tlps:"name"`
+			Damage float64 `tlps:"damage"`
+		}
+		var cfg struct {
+			W Weapon `tlps:"w"`
+		}
+		assertUnmarshalOK(t, input, &cfg)
+		if cfg.W.Name != "Sword" {
+			t.Errorf("Name = %q, want 'Sword'", cfg.W.Name)
+		}
+	})
+
+	t.Run("const before struct is rejected (single-pass)", func(t *testing.T) {
+		// Single-pass decoder requires structs to be defined before use.
+		// This matches how C/Java/Go handle types.
+		input := `
+			const w = Weapon{name = "Sword", damage = 10}
+			struct Weapon { name = ""; damage = 0 }
+		`
+		type Weapon struct {
+			Name   string  `tlps:"name"`
+			Damage float64 `tlps:"damage"`
+		}
+		var cfg struct {
+			W Weapon `tlps:"w"`
+		}
+		_ = assertUnmarshalError(t, input, &cfg, ErrUnknownStruct)
+	})
+
+	t.Run("error: const name conflicts with struct", func(t *testing.T) {
+		input := `
+			struct Weapon { name = "" }
+			const Weapon = 1;
+		`
+		var cfg struct{}
+		_ = assertUnmarshalError(t, input, &cfg, ErrStructConstConflict)
+	})
+
+	t.Run("error: struct name conflicts with const", func(t *testing.T) {
+		input := `
+			const Weapon = 1;
+			struct Weapon { name = "" }
+		`
+		var cfg struct{}
+		_ = assertUnmarshalError(t, input, &cfg, ErrStructConstConflict)
+	})
+
+	t.Run("struct-instantiation is rejected when no struct def exists", func(t *testing.T) {
+		input := `const x = Foo{};`
+		var cfg struct{}
+		_ = assertUnmarshalError(t, input, &cfg, ErrUnknownStruct)
+	})
+}
+
+// --- Struct Error Context Tests (P4-T5) ---
+
+func TestStructErrorContext(t *testing.T) {
+	// Each of these is "any error, but it must include position info
+	// and a relevant identifier". The sentinel check guarantees it's the
+	// right *kind* of error, and assertPositionalError guarantees the
+	// position machinery is wired up.
+	cases := []struct {
+		name     string
+		input    string
+		sentinel error
+		mustHave string
+	}{
+		{"unknown field has position and field name", `
+			struct Point { x = 0; y = 0 }
+			const p = Point{z = 5}
+		`, ErrUnknownField, "z"},
+		{"unknown struct has position and type name", `const p = Bad{ x = 1 }`, ErrUnknownStruct, "Bad"},
+		{"duplicate struct has position and marker", `
+			struct Weapon { name = "" }
+			struct Weapon { damage = 0 }
+		`, ErrDuplicateStructDefinition, "duplicate"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg struct {
+				P structDefPoint `tlps:"p"`
+			}
+			err := assertUnmarshalError(t, tc.input, &cfg, tc.sentinel)
+			assertPositionalError(t, err, tc.mustHave)
+		})
+	}
+}
+
+// --- Deep-copy default tests ---
+
+// Two instantiations of the same struct with a complex default value
+// must not share the same backing slice/map. Mutating one must not
+// affect the other. These tests decode into a generic map[string]any
+// so the decoder shares the underlying parsed values directly with
+// the caller (no per-Go-field defensive copy in setGoValue).
+func TestStructDefaultsAreDeepCopied(t *testing.T) {
+	t.Run("slice defaults are independent across instantiations", func(t *testing.T) {
+		input := `
+			struct Bag { items = [1, 2, 3] }
+			const a = Bag{}
+			const b = Bag{}
+		`
+		var result map[string]any
+		assertUnmarshalOK(t, input, &result)
+		a, _ := result["a"].(map[string]any)
+		b, _ := result["b"].(map[string]any)
+		if a == nil || b == nil {
+			t.Fatalf("expected a and b in result, got %v", result)
+		}
+		aItems, _ := a["items"].([]any)
+		bItems, _ := b["items"].([]any)
+		if len(aItems) == 0 || len(bItems) == 0 {
+			t.Fatalf("expected non-empty items in a and b")
+		}
+		// Mutate a's items; b's must not change.
+		aItems[0] = 999
+		if bItems[0] == 999 {
+			t.Errorf("slice defaults are shared: mutating a's items affected b's")
+		}
+	})
+
+	t.Run("map defaults are independent across instantiations", func(t *testing.T) {
+		input := `
+			struct Box { meta = { v: 1 } }
+			const a = Box{}
+			const b = Box{}
+		`
+		var result map[string]any
+		assertUnmarshalOK(t, input, &result)
+		a, _ := result["a"].(map[string]any)
+		b, _ := result["b"].(map[string]any)
+		if a == nil || b == nil {
+			t.Fatalf("expected a and b in result, got %v", result)
+		}
+		aMeta, _ := a["meta"].(map[string]any)
+		bMeta, _ := b["meta"].(map[string]any)
+		if aMeta == nil || bMeta == nil {
+			t.Fatalf("expected meta in a and b")
+		}
+		aMeta["v"] = 999
+		if bMeta["v"] == 999 {
+			t.Errorf("map defaults are shared: mutating a's meta affected b's")
+		}
+	})
+}
