@@ -126,12 +126,17 @@ test-short:
 
 .PHONY: lint
 lint:
-	$(call log_info,Running linters)
-	@if command -v golangci-lint >/dev/null 2>&1; then \
-		golangci-lint run ./...; \
-		$(call log_ok,Linting passed); \
+	@if ! command -v golangci-lint >/dev/null 2>&1; then \
+		printf "\033[33m[WARN]\033[0m golangci-lint not installed\n\n"; \
+		echo "  Install on Fedora:  sudo dnf install golangci-golangci-lint"; \
+		echo "  Install on Ubuntu:  sudo apt install golangci-lint"; \
+		echo "  Install on Arch:    sudo pacman -S golangci-lint"; \
+		echo "  Or via Go install:  go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest"; \
+		echo ""; \
+	elif golangci-lint run ./...; then \
+		printf "\033[32m[OK]\033[0m Linting passed\n"; \
 	else \
-		$(call log_warn,golangci-lint not installed, skipping lint); \
+		exit 1; \
 	fi
 
 .PHONY: fmt

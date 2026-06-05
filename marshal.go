@@ -269,20 +269,20 @@ func marshalTopLevel(rv reflect.Value, buf *bytes.Buffer) error {
 func writeConst(name string, rv reflect.Value, buf *bytes.Buffer) error {
 	// Handle null for pointer types
 	if rv.Kind() == reflect.Pointer && rv.IsNil() {
-		buf.WriteString(fmt.Sprintf("const %s = null;\n", name))
+		fmt.Fprintf(buf, "const %s = null;\n", name)
 		return nil
 	}
 
 	// Handle null for interface types
 	if rv.Kind() == reflect.Interface && rv.IsNil() {
-		buf.WriteString(fmt.Sprintf("const %s = null;\n", name))
+		fmt.Fprintf(buf, "const %s = null;\n", name)
 		return nil
 	}
 
 	// Unwrap pointers for non-null values
 	for rv.Kind() == reflect.Pointer {
 		if rv.IsNil() {
-			buf.WriteString(fmt.Sprintf("const %s = null;\n", name))
+			fmt.Fprintf(buf, "const %s = null;\n", name)
 			return nil
 		}
 		rv = rv.Elem()
@@ -290,16 +290,16 @@ func writeConst(name string, rv reflect.Value, buf *bytes.Buffer) error {
 
 	switch rv.Kind() {
 	case reflect.String:
-		buf.WriteString(fmt.Sprintf("const %s = %s;\n", name, strconv.Quote(rv.String())))
+		fmt.Fprintf(buf, "const %s = %s;\n", name, strconv.Quote(rv.String()))
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		// Integers are marshaled as numbers (become float64 in TulipScript)
-		buf.WriteString(fmt.Sprintf("const %s = %d;\n", name, rv.Int()))
+		fmt.Fprintf(buf, "const %s = %d;\n", name, rv.Int())
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		buf.WriteString(fmt.Sprintf("const %s = %d;\n", name, rv.Uint()))
+		fmt.Fprintf(buf, "const %s = %d;\n", name, rv.Uint())
 	case reflect.Float32, reflect.Float64:
-		buf.WriteString(fmt.Sprintf("const %s = %s;\n", name, strconv.FormatFloat(rv.Float(), 'f', -1, 64)))
+		fmt.Fprintf(buf, "const %s = %s;\n", name, strconv.FormatFloat(rv.Float(), 'f', -1, 64))
 	case reflect.Bool:
-		buf.WriteString(fmt.Sprintf("const %s = %t;\n", name, rv.Bool()))
+		fmt.Fprintf(buf, "const %s = %t;\n", name, rv.Bool())
 	case reflect.Interface:
 		// Extract concrete value and recurse
 		concrete := rv.Interface()
@@ -318,7 +318,7 @@ func writeConst(name string, rv reflect.Value, buf *bytes.Buffer) error {
 }
 
 func writeSliceConst(name string, rv reflect.Value, buf *bytes.Buffer) error {
-	buf.WriteString(fmt.Sprintf("const %s = [", name))
+	fmt.Fprintf(buf, "const %s = [", name)
 	for i := 0; i < rv.Len(); i++ {
 		if i > 0 {
 			buf.WriteString(", ")
@@ -395,7 +395,7 @@ func writeElement(rv reflect.Value, buf *bytes.Buffer) error {
 }
 
 func writeStructConst(name string, rv reflect.Value, buf *bytes.Buffer, indent string) error {
-	buf.WriteString(fmt.Sprintf("const %s = {\n", name))
+	fmt.Fprintf(buf, "const %s = {\n", name)
 	if err := writeStructFields(rv, buf, indent+"    "); err != nil {
 		return err
 	}
@@ -442,10 +442,10 @@ func writeStructFields(rv reflect.Value, buf *bytes.Buffer, indent string) error
 
 func writeMapConst(name string, rv reflect.Value, buf *bytes.Buffer, indent string) error {
 	if rv.IsNil() {
-		buf.WriteString(fmt.Sprintf("const %s = null;\n", name))
+		fmt.Fprintf(buf, "const %s = null;\n", name)
 		return nil
 	}
-	buf.WriteString(fmt.Sprintf("const %s = {\n", name))
+	fmt.Fprintf(buf, "const %s = {\n", name)
 	if err := writeMapFields(rv, buf, indent+"    "); err != nil {
 		return err
 	}

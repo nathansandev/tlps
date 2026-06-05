@@ -90,8 +90,8 @@ func (d *decoder) extractErrorContext(pos token.Position) string {
 	errorLine := lines[pos.Line-1]
 
 	var buf bytes.Buffer
-	buf.WriteString(fmt.Sprintf("  %d | %s\n", pos.Line, errorLine))
-	buf.WriteString(fmt.Sprintf("      %s^", strings.Repeat(" ", pos.Column-1)))
+	fmt.Fprintf(&buf, "  %d | %s\n", pos.Line, errorLine)
+	fmt.Fprintf(&buf, "      %s^", strings.Repeat(" ", pos.Column-1))
 
 	return buf.String()
 }
@@ -136,15 +136,16 @@ func (d *decoder) decode(rv reflect.Value) error {
 func (d *decoder) decodeStruct(rv reflect.Value) error {
 	// Phase 1: Parse all const declarations and collect values
 	for d.curToken.Type != token.EOF {
-		if d.curToken.Type == token.CONST {
+		switch d.curToken.Type {
+		case token.CONST:
 			if err := d.parseConstToMap(); err != nil {
 				return err
 			}
-		} else if d.curToken.Type == token.RETURN {
+		case token.RETURN:
 			if err := d.parseReturn(); err != nil {
 				return err
 			}
-		} else {
+		default:
 			d.addError("expected const declaration or return statement, got %s", d.curToken.Type)
 			return d.firstError()
 		}
@@ -191,15 +192,16 @@ func (d *decoder) decodeMap(rv reflect.Value) error {
 
 	// Phase 1: Parse all const declarations and collect values
 	for d.curToken.Type != token.EOF {
-		if d.curToken.Type == token.CONST {
+		switch d.curToken.Type {
+		case token.CONST:
 			if err := d.parseConstToMap(); err != nil {
 				return err
 			}
-		} else if d.curToken.Type == token.RETURN {
+		case token.RETURN:
 			if err := d.parseReturn(); err != nil {
 				return err
 			}
-		} else {
+		default:
 			d.addError("expected const declaration or return statement, got %s", d.curToken.Type)
 			return d.firstError()
 		}
@@ -352,55 +354,7 @@ func (d *decoder) parseObjectValue() (map[string]any, error) {
 	return m, nil
 }
 
-// parseValueInto parses a literal value directly into a reflect.Value target.
-func (d *decoder) parseValueInto(rv reflect.Value) error {
-	// Handle null before unwrapping pointers — null means nil pointer
-	if d.curToken.Type == token.NULL {
-		return d.setNull(rv)
-	}
 
-	// Unwrap pointers
-	for rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			rv.Set(reflect.New(rv.Type().Elem()))
-		}
-		rv = rv.Elem()
-	}
-
-	// Handle interface{} targets
-	if rv.Kind() == reflect.Interface {
-		val, err := d.parseValue()
-		if err != nil {
-			return err
-		}
-		if val == nil {
-			rv.Set(reflect.Zero(rv.Type()))
-		} else {
-			rv.Set(reflect.ValueOf(val))
-		}
-		return nil
-	}
-
-	switch d.curToken.Type {
-	case token.STRING:
-		return d.setString(rv)
-	case token.NUMBER:
-		return d.setNumber(rv)
-	case token.BOOLEAN:
-		return d.setBoolean(rv)
-	case token.LBRACK:
-		return d.parseArrayInto(rv)
-	case token.LBRACE:
-		return d.parseObjectInto(rv)
-	default:
-		return d.newDecodeError(
-			d.curToken.Position,
-			"expected literal value, got %s (%q)",
-			d.curToken.Type,
-			d.curToken.Literal,
-		)
-	}
-}
 
 // setNull sets a null value to the target field.
 func (d *decoder) setNull(rv reflect.Value) error {
@@ -424,32 +378,9 @@ func (d *decoder) setNull(rv reflect.Value) error {
 	)
 }
 
-func (d *decoder) setString(rv reflect.Value) error {
-	if rv.Kind() == reflect.String {
-		rv.SetString(d.curToken.Literal)
-		return nil
-	}
-	return d.newDecodeError(
-		d.curToken.Position,
-		"cannot set string into %s",
-		rv.Type(),
-	)
-}
 
-// setNumber sets a TulipScript number (float64) to the target field.
-// STRICT: Only float64 fields are accepted for number values.
-func (d *decoder) setNumber(rv reflect.Value) error {
-	lit := d.curToken.Literal
-	pos := d.curToken.Position
 
-	// Parse as float64 (TulipScript 'number' type)
-	fval, err := strconv.ParseFloat(lit, 64)
-	if err != nil {
-		return d.newDecodeError(pos, "could not parse %q as number", lit)
-	}
 
-	return d.setFloatToField(fval, lit, rv, pos)
-}
 
 // setFloatToField assigns a float64 value to a reflect.Value with strict type checking.
 // Only float64 and float32 are accepted to match TulipScript's number type.
@@ -481,256 +412,19 @@ func (d *decoder) setFloatToField(fval float64, lit string, rv reflect.Value, po
 	}
 }
 
-func (d *decoder) setBoolean(rv reflect.Value) error {
-	if rv.Kind() == reflect.Bool {
-		rv.SetBool(d.curToken.Literal == "true")
-		return nil
-	}
-	return d.newDecodeError(
-		d.curToken.Position,
-		"cannot set boolean into %s",
-		rv.Type(),
-	)
-}
 
-// parseArrayInto parses an array directly into a slice/array reflect.Value.
-func (d *decoder) parseArrayInto(rv reflect.Value) error {
-	switch rv.Kind() {
-	case reflect.Slice:
-		return d.parseArrayIntoSlice(rv)
-	case reflect.Array:
-		return d.parseArrayIntoArray(rv)
-	default:
-		return d.newDecodeError(
-			d.curToken.Position,
-			"cannot set array into %s",
-			rv.Type(),
-		)
-	}
-}
 
-func (d *decoder) parseArrayIntoSlice(rv reflect.Value) error {
-	elemType := rv.Type().Elem()
-	slice := reflect.MakeSlice(reflect.SliceOf(elemType), 0, 4)
 
-	d.nextToken()
 
-	if d.curToken.Type == token.RBRACK {
-		rv.Set(slice)
-		return nil
-	}
 
-	elem := reflect.New(elemType).Elem()
-	if err := d.parseValueInto(elem); err != nil {
-		return err
-	}
-	slice = reflect.Append(slice, elem)
 
-	for d.peekIs(token.COMMA) {
-		d.nextToken()
-		d.nextToken()
-		elem := reflect.New(elemType).Elem()
-		if err := d.parseValueInto(elem); err != nil {
-			return err
-		}
-		slice = reflect.Append(slice, elem)
-	}
 
-	if !d.expectPeek(token.RBRACK) {
-		return d.firstError()
-	}
 
-	rv.Set(slice)
-	return nil
-}
 
-func (d *decoder) parseArrayIntoArray(rv reflect.Value) error {
-	elemType := rv.Type().Elem()
-	capacity := rv.Len()
 
-	d.nextToken()
 
-	if d.curToken.Type == token.RBRACK {
-		return nil
-	}
 
-	i := 0
-	if i >= capacity {
-		return d.newDecodeError(
-			d.curToken.Position,
-			"array has %d elements but target array has capacity %d",
-			i+1,
-			capacity,
-		)
-	}
-	elem := reflect.New(elemType).Elem()
-	if err := d.parseValueInto(elem); err != nil {
-		return err
-	}
-	rv.Index(i).Set(elem)
-	i++
 
-	for d.peekIs(token.COMMA) {
-		d.nextToken()
-		d.nextToken()
-		if i >= capacity {
-			return d.newDecodeError(
-				d.curToken.Position,
-				"array has more than %d elements, exceeding target capacity %d",
-				i+1,
-				capacity,
-			)
-		}
-		elem := reflect.New(elemType).Elem()
-		if err := d.parseValueInto(elem); err != nil {
-			return err
-		}
-		rv.Index(i).Set(elem)
-		i++
-	}
-
-	if !d.expectPeek(token.RBRACK) {
-		return d.firstError()
-	}
-
-	return nil
-}
-
-// parseObjectInto parses a map literal directly into a struct or map reflect.Value.
-func (d *decoder) parseObjectInto(rv reflect.Value) error {
-	if rv.Kind() == reflect.Struct {
-		return d.parseObjectIntoStruct(rv)
-	}
-	if rv.Kind() == reflect.Map {
-		return d.parseObjectIntoMap(rv)
-	}
-	return d.newDecodeError(
-		d.curToken.Position,
-		"cannot set map into %s",
-		rv.Type(),
-	)
-}
-
-func (d *decoder) parseObjectIntoStruct(rv reflect.Value) error {
-	rt := rv.Type()
-	fieldMap := d.buildFieldMapFromType(rt)
-
-	d.nextToken()
-
-	if d.curToken.Type == token.RBRACE {
-		return nil
-	}
-
-	for {
-		if d.curToken.Type != token.IDENT && d.curToken.Type != token.STRING {
-			return d.newDecodeError(
-				d.curToken.Position,
-				"expected map key, got %s",
-				d.curToken.Type,
-			)
-		}
-		key := d.curToken.Literal
-
-		if !d.expectPeek(token.COLON) {
-			return d.firstError()
-		}
-		d.nextToken()
-
-		if idx, ok := fieldMap[key]; ok {
-			field := rv.Field(idx)
-			if field.CanSet() {
-				if err := d.parseValueInto(field); err != nil {
-					return err
-				}
-			} else {
-				if _, err := d.parseValue(); err != nil {
-					return err
-				}
-			}
-		} else {
-			if _, err := d.parseValue(); err != nil {
-				return err
-			}
-		}
-
-		if d.peekIs(token.RBRACE) {
-			d.nextToken()
-			break
-		}
-		if !d.expectPeek(token.COMMA) {
-			return d.firstError()
-		}
-		d.nextToken()
-	}
-
-	return nil
-}
-
-func (d *decoder) parseObjectIntoMap(rv reflect.Value) error {
-	if rv.IsNil() {
-		rv.Set(reflect.MakeMap(rv.Type()))
-	}
-
-	keyType := rv.Type().Key()
-	elemType := rv.Type().Elem()
-
-	if keyType.Kind() != reflect.String {
-		return d.newDecodeError(d.curToken.Position, "map key must be string")
-	}
-
-	d.nextToken()
-
-	if d.curToken.Type == token.RBRACE {
-		return nil
-	}
-
-	for {
-		if d.curToken.Type != token.IDENT && d.curToken.Type != token.STRING {
-			return d.newDecodeError(
-				d.curToken.Position,
-				"expected map key, got %s",
-				d.curToken.Type,
-			)
-		}
-		key := d.curToken.Literal
-
-		if !d.expectPeek(token.COLON) {
-			return d.firstError()
-		}
-		d.nextToken()
-
-		mapKey := reflect.ValueOf(key)
-
-		if elemType.Kind() == reflect.Interface {
-			val, err := d.parseValue()
-			if err != nil {
-				return err
-			}
-			if val == nil {
-				rv.SetMapIndex(mapKey, reflect.Zero(elemType))
-			} else {
-				rv.SetMapIndex(mapKey, reflect.ValueOf(val))
-			}
-		} else {
-			mapVal := reflect.New(elemType).Elem()
-			if err := d.parseValueInto(mapVal); err != nil {
-				return err
-			}
-			rv.SetMapIndex(mapKey, mapVal)
-		}
-
-		if d.peekIs(token.RBRACE) {
-			d.nextToken()
-			break
-		}
-		if !d.expectPeek(token.COMMA) {
-			return d.firstError()
-		}
-		d.nextToken()
-	}
-
-	return nil
-}
 
 // decodeErrors represents multiple decode errors.
 type decodeErrors []decodeError
@@ -744,12 +438,12 @@ func (e decodeErrors) Error() string {
 	}
 
 	var buf bytes.Buffer
-	buf.WriteString(fmt.Sprintf("tlps: %d errors encountered during parsing:\n", len(e)))
+	fmt.Fprintf(&buf, "tlps: %d errors encountered during parsing:\n", len(e))
 	for i, err := range e {
 		if i > 0 {
 			buf.WriteString("\n")
 		}
-		buf.WriteString(fmt.Sprintf("  [%d] %s", i+1, err.Error()))
+		fmt.Fprintf(&buf, "  [%d] %s", i+1, err.Error())
 	}
 	return buf.String()
 }
