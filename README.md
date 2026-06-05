@@ -155,8 +155,6 @@ const dependencies = {
 };
 ```
 
-> **Note:** Hyphenated keys and keys with special characters must be quoted strings. Bare identifiers cannot contain hyphens since `-` is treated as the minus operator, consistent with TulipScript syntax and mainstream language design.
-
 ---
 
 ## 🏷️ Struct Tags
