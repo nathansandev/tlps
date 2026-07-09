@@ -344,6 +344,139 @@ func TestUnmarshalDeeplyNestedMaps(t *testing.T) {
 	}
 }
 
+func TestUnmarshalMapTrailingComma(t *testing.T) {
+	input := []byte(`
+		const server = {
+			host: "localhost",
+			port: 8080,
+		};
+	`)
+
+	var cfg struct {
+		Server struct {
+			Host string  `tlps:"host"`
+			Port float64 `tlps:"port"`
+		} `tlps:"server"`
+	}
+
+	err := Unmarshal(input, &cfg)
+	if err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+
+	if cfg.Server.Host != "localhost" {
+		t.Errorf("Server.Host = %q, want %q", cfg.Server.Host, "localhost")
+	}
+	if cfg.Server.Port != 8080 {
+		t.Errorf("Server.Port = %f, want %f", cfg.Server.Port, 8080.0)
+	}
+}
+
+func TestUnmarshalMapNestedTrailingComma(t *testing.T) {
+	input := []byte(`
+		const dependencies = {
+			sdl2: {
+				source: "github.com/libsdl-org/SDL",
+				version: "2.28.0",
+			},
+		};
+	`)
+
+	type DepSpec struct {
+		Source  string `tlps:"source"`
+		Version string `tlps:"version"`
+	}
+
+	var cfg struct {
+		Dependencies map[string]DepSpec `tlps:"dependencies"`
+	}
+
+	err := Unmarshal(input, &cfg)
+	if err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+
+	if cfg.Dependencies == nil {
+		t.Fatal("Dependencies should not be nil")
+	}
+	spec, ok := cfg.Dependencies["sdl2"]
+	if !ok {
+		t.Fatal("Dependencies should contain 'sdl2'")
+	}
+	if spec.Source != "github.com/libsdl-org/SDL" {
+		t.Errorf("sdl2.Source = %q, want %q", spec.Source, "github.com/libsdl-org/SDL")
+	}
+	if spec.Version != "2.28.0" {
+		t.Errorf("sdl2.Version = %q, want %q", spec.Version, "2.28.0")
+	}
+}
+
+func TestUnmarshalMapTrailingCommaAfterNested(t *testing.T) {
+	input := []byte(`
+		const dependencies = {
+			sdl2: {
+				source: "github.com/libsdl-org/SDL",
+				version: "2.28.0",
+			},
+			imgui: {
+				source: "github.com/ocornut/imgui",
+				version: "1.90.0",
+			},
+		};
+	`)
+
+	type DepSpec struct {
+		Source  string `tlps:"source"`
+		Version string `tlps:"version"`
+	}
+
+	var cfg struct {
+		Dependencies map[string]DepSpec `tlps:"dependencies"`
+	}
+
+	err := Unmarshal(input, &cfg)
+	if err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+
+	if len(cfg.Dependencies) != 2 {
+		t.Fatalf("Dependencies should have 2 entries, got %d", len(cfg.Dependencies))
+	}
+
+	if cfg.Dependencies["sdl2"].Version != "2.28.0" {
+		t.Errorf("sdl2.Version = %q, want %q", cfg.Dependencies["sdl2"].Version, "2.28.0")
+	}
+	if cfg.Dependencies["imgui"].Version != "1.90.0" {
+		t.Errorf("imgui.Version = %q, want %q", cfg.Dependencies["imgui"].Version, "1.90.0")
+	}
+}
+
+func TestUnmarshalArrayTrailingComma(t *testing.T) {
+	input := []byte(`
+		const items = [
+			"apple",
+			"banana",
+			"cherry",
+		];
+	`)
+
+	var cfg struct {
+		Items []string `tlps:"items"`
+	}
+
+	err := Unmarshal(input, &cfg)
+	if err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+
+	if len(cfg.Items) != 3 {
+		t.Fatalf("Items should have 3 elements, got %d", len(cfg.Items))
+	}
+	if cfg.Items[0] != "apple" || cfg.Items[1] != "banana" || cfg.Items[2] != "cherry" {
+		t.Errorf("Items = %v, want [apple banana cherry]", cfg.Items)
+	}
+}
+
 func TestUnmarshalToMap(t *testing.T) {
 	input := []byte(`
 		const host = "localhost";

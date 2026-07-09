@@ -28,7 +28,7 @@ go get github.com/nathansandev/tlps
 
 ## 📄 File Extension
 
-**`.tlps`** = **Tulip** **P**aradigm **Schema**
+**`.tlps`** = **TulipScript** **Schema**
 
 | Extension | Purpose |
 |-----------|---------|

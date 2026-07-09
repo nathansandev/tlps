@@ -234,7 +234,7 @@ func (d *decoder) decodeStruct(rv reflect.Value) error {
 			}
 		default:
 			d.addError("expected const declaration, struct definition, or return statement, got %s", d.curToken.Type)
-			return d.firstError()
+			return d.allErrors()
 		}
 
 		if d.peekIs(token.SEMICOLON) {
@@ -244,7 +244,7 @@ func (d *decoder) decodeStruct(rv reflect.Value) error {
 	}
 
 	if len(d.errors) > 0 {
-		return d.firstError()
+		return d.allErrors()
 	}
 
 	// Phase 2: Apply the return value (if any) to the struct
@@ -294,7 +294,7 @@ func (d *decoder) decodeMap(rv reflect.Value) error {
 			}
 		default:
 			d.addError("expected const declaration, struct definition, or return statement, got %s", d.curToken.Type)
-			return d.firstError()
+			return d.allErrors()
 		}
 
 		if d.peekIs(token.SEMICOLON) {
@@ -304,7 +304,7 @@ func (d *decoder) decodeMap(rv reflect.Value) error {
 	}
 
 	if len(d.errors) > 0 {
-		return d.firstError()
+		return d.allErrors()
 	}
 
 	// Phase 2: Apply the return value (if any) to the map
@@ -410,6 +410,9 @@ func (d *decoder) parseArrayValue() ([]any, error) {
 
 	for d.peekIs(token.COMMA) {
 		d.nextToken()
+		if d.peekIs(token.RBRACK) {
+			break
+		}
 		d.nextToken()
 		val, err := d.parseValue()
 		if err != nil {
@@ -419,7 +422,7 @@ func (d *decoder) parseArrayValue() ([]any, error) {
 	}
 
 	if !d.expectPeek(token.RBRACK) {
-		return nil, d.firstError()
+		return nil, d.allErrors()
 	}
 
 	return arr, nil
@@ -435,6 +438,9 @@ func (d *decoder) parseObjectValue() (map[string]any, error) {
 	}
 
 	for {
+		if d.curToken.Type == token.RBRACE {
+			break
+		}
 		if d.curToken.Type != token.IDENT && d.curToken.Type != token.STRING {
 			return nil, d.newDecodeError(
 				d.curToken.Position,
@@ -445,7 +451,7 @@ func (d *decoder) parseObjectValue() (map[string]any, error) {
 		key := d.curToken.Literal
 
 		if !d.expectPeek(token.COLON) {
-			return nil, d.firstError()
+			return nil, d.allErrors()
 		}
 		d.nextToken()
 
@@ -460,7 +466,7 @@ func (d *decoder) parseObjectValue() (map[string]any, error) {
 			break
 		}
 		if !d.expectPeek(token.COMMA) {
-			return nil, d.firstError()
+			return nil, d.allErrors()
 		}
 		d.nextToken()
 	}
@@ -496,10 +502,10 @@ func (d *decoder) setNull(rv reflect.Value) error {
 
 
 
-// setFloatToField assigns a float64 value to a reflect.Value with strict type checking.
+// setFloatField assigns a float64 value to a reflect.Value with strict type checking.
 // Only float64 and float32 are accepted to match TulipScript's number type.
 // The pos parameter is used for error reporting; use zero Position for stored values (no context).
-func (d *decoder) setFloatToField(fval float64, lit string, rv reflect.Value, pos token.Position) error {
+func (d *decoder) setFloatField(fval float64, lit string, rv reflect.Value, pos token.Position) error {
 	switch rv.Kind() {
 	case reflect.Float64:
 		rv.SetFloat(fval)
@@ -560,11 +566,6 @@ func (e decodeErrors) Error() string {
 		fmt.Fprintf(&buf, "  [%d] %s", i+1, err.Error())
 	}
 	return buf.String()
-}
-
-// firstError returns the first accumulated error, or nil.
-func (d *decoder) firstError() error {
-	return d.allErrors()
 }
 
 // allErrors returns all accumulated errors as a single error.
@@ -664,8 +665,8 @@ func (d *decoder) buildFieldMapFromType(rt reflect.Type) map[string]int {
 	return m
 }
 
-// buildFieldMapFromTypeUncached builds a field map without caching.
-func buildFieldMapFromTypeUncached(rt reflect.Type) map[string]int {
+// buildFieldMap builds a field map without caching.
+func buildFieldMap(rt reflect.Type) map[string]int {
 	m := make(map[string]int, rt.NumField())
 	buildFieldMapRecursiveUncached(rt, m)
 	return m
@@ -685,7 +686,7 @@ func buildFieldMapRecursiveUncached(rt reflect.Type, m map[string]int) {
 				ft = ft.Elem()
 			}
 			if ft.Kind() == reflect.Struct {
-				inner := buildFieldMapFromTypeUncached(ft)
+				inner := buildFieldMap(ft)
 				for key := range inner {
 					if sf, ok := rt.FieldByName(ft.Field(inner[key]).Name); ok {
 						if len(sf.Index) > 0 {
@@ -724,7 +725,7 @@ func (d *decoder) buildFieldMapRecursive(rt reflect.Type, m map[string]int) {
 				ft = ft.Elem()
 			}
 			if ft.Kind() == reflect.Struct {
-				inner := buildFieldMapFromTypeUncached(ft)
+				inner := buildFieldMap(ft)
 				for key := range inner {
 					if sf, ok := rt.FieldByName(ft.Field(inner[key]).Name); ok {
 						if len(sf.Index) > 0 {
@@ -789,7 +790,7 @@ func (d *decoder) parseStructInstantiation(structName string) (map[string]any, e
 
 	// Consume '{'
 	if !d.expectPeek(token.LBRACE) {
-		return nil, d.firstError()
+		return nil, d.allErrors()
 	}
 	// Move into the body
 	d.nextToken()
@@ -832,7 +833,7 @@ func (d *decoder) parseStructInstantiation(structName string) (map[string]any, e
 
 		// Expect '='
 		if !d.expectPeek(token.ASSIGN) {
-			return nil, d.firstError()
+			return nil, d.allErrors()
 		}
 		d.nextToken() // move past '='
 
@@ -851,7 +852,7 @@ func (d *decoder) parseStructInstantiation(structName string) (map[string]any, e
 			break
 		}
 		if !d.expectPeek(token.COMMA) {
-			return nil, d.firstError()
+			return nil, d.allErrors()
 		}
 		d.nextToken() // move past ',' to the next field or '}'
 
@@ -874,7 +875,7 @@ func (d *decoder) parseStructInstantiation(structName string) (map[string]any, e
 func (d *decoder) parseStructDefinition() error {
 	// Expect struct name (IDENT)
 	if !d.expectPeek(token.IDENT) {
-		return d.firstError()
+		return d.allErrors()
 	}
 	structName := d.curToken.Literal
 
@@ -902,7 +903,7 @@ func (d *decoder) parseStructDefinition() error {
 
 	// Expect '{'
 	if !d.expectPeek(token.LBRACE) {
-		return d.firstError()
+		return d.allErrors()
 	}
 	// Move into the body (current token = first token after '{')
 	d.nextToken()
@@ -945,7 +946,7 @@ func (d *decoder) parseStructDefinition() error {
 
 		// Expect '='
 		if !d.expectPeek(token.ASSIGN) {
-			return d.firstError()
+			return d.allErrors()
 		}
 		d.nextToken() // move past '=' into the default value
 
@@ -984,7 +985,7 @@ func (d *decoder) parseStructDefinition() error {
 // parseConstToMap parses a const declaration and stores it in parsedConsts map.
 func (d *decoder) parseConstToMap() error {
 	if !d.expectPeek(token.IDENT) {
-		return d.firstError()
+		return d.allErrors()
 	}
 	name := d.curToken.Literal
 
@@ -1009,7 +1010,7 @@ func (d *decoder) parseConstToMap() error {
 	d.declared[name] = true
 
 	if !d.expectPeek(token.ASSIGN) {
-		return d.firstError()
+		return d.allErrors()
 	}
 	d.nextToken()
 
@@ -1025,7 +1026,7 @@ func (d *decoder) parseConstToMap() error {
 // parseReturn parses a return statement: return <name>
 func (d *decoder) parseReturn() error {
 	if !d.expectPeek(token.IDENT) {
-		return d.firstError()
+		return d.allErrors()
 	}
 
 	targetName := d.curToken.Literal
@@ -1102,15 +1103,15 @@ func (d *decoder) setGoValue(value any, rv reflect.Value) error {
 
 	switch v := value.(type) {
 	case string:
-		return d.setStringStored(rv, v)
+		return d.setString(rv, v)
 	case float64:
-		return d.setNumberStored(rv, v)
+		return d.setFloat(rv, v)
 	case bool:
-		return d.setBooleanStored(rv, v)
+		return d.setBool(rv, v)
 	case []any:
-		return d.setArrayStored(rv, v)
+		return d.setSlice(rv, v)
 	case map[string]any:
-		return d.setObjectStored(rv, v)
+		return d.setMapValue(rv, v)
 	default:
 		return d.newDecodeError(
 			d.curPos(),
@@ -1120,7 +1121,7 @@ func (d *decoder) setGoValue(value any, rv reflect.Value) error {
 	}
 }
 
-func (d *decoder) setStringStored(rv reflect.Value, v string) error {
+func (d *decoder) setString(rv reflect.Value, v string) error {
 	if rv.Kind() == reflect.String {
 		rv.SetString(v)
 		return nil
@@ -1134,10 +1135,10 @@ func (d *decoder) setStringStored(rv reflect.Value, v string) error {
 	}
 }
 
-func (d *decoder) setNumberStored(rv reflect.Value, v float64) error {
+func (d *decoder) setFloat(rv reflect.Value, v float64) error {
 	lit := formatFloat(v)
 	// Use zero position for stored values (no error context)
-	return d.setFloatToField(v, lit, rv, token.Position{})
+	return d.setFloatField(v, lit, rv, token.Position{})
 }
 
 func formatFloat(v float64) string {
@@ -1147,7 +1148,7 @@ func formatFloat(v float64) string {
 	return strconv.FormatFloat(v, 'f', -1, 64)
 }
 
-func (d *decoder) setBooleanStored(rv reflect.Value, v bool) error {
+func (d *decoder) setBool(rv reflect.Value, v bool) error {
 	if rv.Kind() == reflect.Bool {
 		rv.SetBool(v)
 		return nil
@@ -1160,12 +1161,12 @@ func (d *decoder) setBooleanStored(rv reflect.Value, v bool) error {
 	}
 }
 
-func (d *decoder) setArrayStored(rv reflect.Value, v []any) error {
+func (d *decoder) setSlice(rv reflect.Value, v []any) error {
 	if rv.Kind() == reflect.Slice {
-		return d.setArraySliceStored(rv, v)
+		return d.setSliceAppend(rv, v)
 	}
 	if rv.Kind() == reflect.Array {
-		return d.setArrayArrayStored(rv, v)
+		return d.setFixedArray(rv, v)
 	}
 	// For stored values, don't include context
 	return &decodeError{
@@ -1175,7 +1176,7 @@ func (d *decoder) setArrayStored(rv reflect.Value, v []any) error {
 	}
 }
 
-func (d *decoder) setArraySliceStored(rv reflect.Value, v []any) error {
+func (d *decoder) setSliceAppend(rv reflect.Value, v []any) error {
 	elemType := rv.Type().Elem()
 	slice := reflect.MakeSlice(reflect.SliceOf(elemType), 0, len(v))
 
@@ -1191,7 +1192,7 @@ func (d *decoder) setArraySliceStored(rv reflect.Value, v []any) error {
 	return nil
 }
 
-func (d *decoder) setArrayArrayStored(rv reflect.Value, v []any) error {
+func (d *decoder) setFixedArray(rv reflect.Value, v []any) error {
 	elemType := rv.Type().Elem()
 
 	for i, elem := range v {
@@ -1213,12 +1214,12 @@ func (d *decoder) setArrayArrayStored(rv reflect.Value, v []any) error {
 	return nil
 }
 
-func (d *decoder) setObjectStored(rv reflect.Value, v map[string]any) error {
+func (d *decoder) setMapValue(rv reflect.Value, v map[string]any) error {
 	if rv.Kind() == reflect.Struct {
-		return d.setObjectStructStored(rv, v)
+		return d.mapToStruct(rv, v)
 	}
 	if rv.Kind() == reflect.Map {
-		return d.setObjectMapStored(rv, v)
+		return d.mapToMap(rv, v)
 	}
 	// For stored values, don't include context
 	return &decodeError{
@@ -1228,7 +1229,7 @@ func (d *decoder) setObjectStored(rv reflect.Value, v map[string]any) error {
 	}
 }
 
-func (d *decoder) setObjectStructStored(rv reflect.Value, v map[string]any) error {
+func (d *decoder) mapToStruct(rv reflect.Value, v map[string]any) error {
 	rt := rv.Type()
 	fieldMap := d.buildFieldMapFromType(rt)
 
@@ -1246,7 +1247,7 @@ func (d *decoder) setObjectStructStored(rv reflect.Value, v map[string]any) erro
 	return nil
 }
 
-func (d *decoder) setObjectMapStored(rv reflect.Value, v map[string]any) error {
+func (d *decoder) mapToMap(rv reflect.Value, v map[string]any) error {
 	if rv.IsNil() {
 		rv.Set(reflect.MakeMap(rv.Type()))
 	}
