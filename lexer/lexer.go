@@ -4,6 +4,7 @@ package lexer
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/nathansandev/tlps/token"
 )
@@ -111,6 +112,7 @@ func (l *Lexer) position() token.Position {
 	return token.Position{
 		Line:   l.line,
 		Column: l.column,
+		Offset: l.pos - 1,
 	}
 }
 
@@ -168,14 +170,14 @@ func (l *Lexer) readNumber() string {
 	if l.ch == '-' {
 		l.readChar()
 	}
-	// Read integer part
-	for isDigit(l.ch) {
+	// Read integer part (underscores allowed between digits)
+	for isDigit(l.ch) || l.ch == '_' {
 		l.readChar()
 	}
-	// Read fractional part
-	if l.ch == '.' && l.pos < len(l.input) && isDigit(l.input[l.pos]) {
+	// Read fractional part (underscores allowed between digits)
+	if l.ch == '.' && l.pos < len(l.input) && (isDigit(l.input[l.pos]) || l.input[l.pos] == '_') {
 		l.readChar() // consume '.'
-		for isDigit(l.ch) {
+		for isDigit(l.ch) || l.ch == '_' {
 			l.readChar()
 		}
 	}
@@ -187,12 +189,17 @@ func (l *Lexer) readNumber() string {
 			if l.ch == '+' || l.ch == '-' {
 				l.readChar() // consume sign
 			}
-			for isDigit(l.ch) {
+			for isDigit(l.ch) || l.ch == '_' {
 				l.readChar()
 			}
 		}
 	}
-	return string(l.input[pos : l.pos-1])
+	result := string(l.input[pos : l.pos-1])
+	// Strip underscores so strconv.ParseFloat receives clean digits
+	if strings.Contains(result, "_") {
+		result = strings.ReplaceAll(result, "_", "")
+	}
+	return result
 }
 
 func (l *Lexer) skipWhitespace() {
@@ -201,13 +208,36 @@ func (l *Lexer) skipWhitespace() {
 	}
 }
 
-// skipComment skips // style line comments, including consecutive ones.
+// skipComment skips line and block comments.
 func (l *Lexer) skipComment() {
-	for l.ch == '/' && l.pos < len(l.input) && l.input[l.pos] == '/' {
-		for l.ch != '\n' && l.ch != 0 {
-			l.readChar()
+	for {
+		if l.ch == '/' && l.pos < len(l.input) {
+			next := l.input[l.pos]
+			if next == '/' {
+				// Line comment: skip to end of line
+				for l.ch != '\n' && l.ch != 0 {
+					l.readChar()
+				}
+				l.skipWhitespace()
+				continue
+			}
+			if next == '*' {
+				// Block comment: skip to closing */
+				l.readChar() // consume '/'
+				l.readChar() // consume '*'
+				for l.ch != 0 {
+					if l.ch == '*' && l.pos < len(l.input) && l.input[l.pos] == '/' {
+						l.readChar() // consume '*'
+						l.readChar() // consume '/'
+						break
+					}
+					l.readChar()
+				}
+				l.skipWhitespace()
+				continue
+			}
 		}
-		l.skipWhitespace()
+		return
 	}
 }
 

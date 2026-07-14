@@ -45,6 +45,7 @@ type Token struct {
 type Position struct {
 	Line   int
 	Column int
+	Offset int // rune offset of the first character of this token in the source
 }
 
 // String returns a human-readable representation of the position.
