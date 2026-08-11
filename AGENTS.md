@@ -141,7 +141,6 @@ The `dev/` tree below is the standardized development workflow. It is identical 
 [project-root]/
 └── dev/                        # Development workflow (FIXED structure)
     ├── plans/                  # Active implementation plans (kebab-case filenames)
-    ├── tasks/                  # Task breakdowns by feature (one subfolder per feature)
     ├── blockers/               # Blocker documentation ({task-id}.md)
     ├── issues/                 # Active drift/bug/improvement reports
     │   ├── critical/           # Must-fix: correctness, security, broken behavior
@@ -160,7 +159,6 @@ The `dev/` tree below is the standardized development workflow. It is identical 
 ### Development Artifacts
 
 - All plans go in `dev/plans/{kebab-case-name}.md`
-- All tasks go in `dev/tasks/{feature-name}/`
 - All blockers go in `dev/blockers/{task-id}.md`
 - All issues go in `dev/issues/{severity}/{kebab-case-name}.md` where `{severity}` is one of `critical`, `high`, `medium`, `low`. Include frontmatter (title, status, impact, category, created, last_updated, author) and sections for Problem Statement, Affected Code, Proposed Solution, Phases, Risks, and Success Metrics. Issues document drift, bugs, and improvement opportunities distinct from feature work in `dev/plans/`.
 - All documentation files should end with a `Last reviewed: YYYY-MM-DD` footer so freshness is visible at a glance.
