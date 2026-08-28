@@ -47,14 +47,14 @@ AI output is sent to remote servers, logged, and may train models. Reading an en
 
 ## Project Overview
 
-tlps (TulipScript Schema) is a declarative, schema-driven data format parser for `.tlps` files. It uses a subset of TulipScript syntax (`const` declarations, `struct` definitions, and `return` statements) and provides a drop-in replacement for `encoding/json` with enhanced features for schema validation, type safety, and structured data modeling. The project is part of the TulipScript ecosystem and the Garden package manager.
+tlps (TulipScript Schema) is a declarative, schema-driven data format parser for `.tlps` files. The current development contract is `TLPS v0.3.0`. It uses `const` declarations, `struct` definitions, backward-only constant references, and an optional final `default name;` selector. Every top-level constant remains in the implicit document root. The project is part of the TulipScript ecosystem and the Garden package manager.
 
 ### Key Characteristics
 
 - **Zero external dependencies**: Only the Go standard library is used (reflect, fmt, strings, strconv, bytes, io, os, math, sort, errors, testing).
-- **encoding/json API compatibility**: The public API (`Unmarshal`, `Marshal`, `NewDecoder`/`Decoder`, `NewEncoder`/`Encoder`) mirrors `encoding/json` for drop-in familiarity.
-- **Single-pass decoder**: Struct definitions must appear before const declarations that reference them, matching how C/Java/Go handle types.
-- **Strict type system**: TulipScript's `number` type maps to `float64` only. Integer types (`int`, `int32`, etc.) are rejected with a clear error message.
+- **encoding/json familiarity**: The public API retains familiar `Unmarshal`, `Marshal`, `NewDecoder`/`Decoder`, and `NewEncoder`/`Encoder` entry points, with explicit document and named-value APIs.
+- **Single-pass declarations**: Struct definitions and referenced constants must appear before the declarations that use them.
+- **Exact numbers**: Numeric lexemes are preserved as `Number` values and converted directly to signed, unsigned, or floating targets with overflow and fraction checks.
 - **Unicode-first lexer**: Full Unicode identifier support (emoji, CJK, etc.) with explicit exclusion of Unicode digits from 20+ script ranges.
 - **Optional semicolons and trailing commas**: Both `const host = "localhost";` and `const host = "localhost"` are accepted. Trailing commas allowed in arrays, maps, and struct instantiations.
 
@@ -122,7 +122,7 @@ The repository has two distinct layers: **project source** (varies per project) 
 │   └── token.go            # TokenType enum, Token struct, Position, LookupIdent()
 ├── lexer/                  # Hand-written Unicode-aware scanner for .tlps files
 │   └── lexer.go            # Lexer struct, NextToken(), escape sequences, Unicode identifiers
-├── decoder.go              # Single-pass decoder (const/struct/return parsing, reflect population)
+├── decoder.go              # Single-pass decoder (const/struct/default parsing, reflect population)
 ├── marshal.go              # Public API (Unmarshal, Marshal, Decoder, Encoder, error types)
 ├── errors.go               # Sentinel errors (ErrDuplicateStructDefinition, etc.)
 ├── assert_helpers_test.go  # Centralized test helpers (assertUnmarshalOK, assertPositionalError)

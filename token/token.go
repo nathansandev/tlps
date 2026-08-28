@@ -29,9 +29,9 @@ const (
 	RBRACK // ]
 
 	// Keywords
-	CONST  // const
-	STRUCT // struct
-	RETURN // return
+	CONST   // const
+	STRUCT  // struct
+	DEFAULT // default
 )
 
 // Token represents a lexical token with its type, literal value, and position.
@@ -90,20 +90,20 @@ func (tt TokenType) String() string {
 		return "CONST"
 	case STRUCT:
 		return "STRUCT"
-	case RETURN:
-		return "RETURN"
+	case DEFAULT:
+		return "DEFAULT"
 	default:
 		return "UNKNOWN"
 	}
 }
 
 var keywords = map[string]TokenType{
-	"const":  CONST,
-	"struct": STRUCT,
-	"return": RETURN,
-	"true":   BOOLEAN,
-	"false":  BOOLEAN,
-	"null":   NULL,
+	"const":   CONST,
+	"struct":  STRUCT,
+	"default": DEFAULT,
+	"true":    BOOLEAN,
+	"false":   BOOLEAN,
+	"null":    NULL,
 }
 
 // LookupIdent checks if an identifier is a keyword.

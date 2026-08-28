@@ -4,18 +4,20 @@ package lexer
 
 import (
 	"strconv"
-	"strings"
 
 	"github.com/nathansandev/tlps/token"
 )
 
 // Lexer scans .tlps source text and produces tokens.
 type Lexer struct {
-	input  []rune
-	pos    int
-	ch     rune
-	line   int
-	column int
+	input   []rune
+	pos     int
+	ch      rune
+	line    int
+	column  int
+	err     string
+	errPos  token.Position
+	errSeen bool
 }
 
 // New creates a new Lexer for the given input string.
@@ -35,6 +37,10 @@ func (l *Lexer) NextToken() token.Token {
 
 	l.skipWhitespace()
 	l.skipComment()
+	if l.err != "" && !l.errSeen {
+		l.errSeen = true
+		return token.Token{Type: token.ILLEGAL, Literal: l.err, Position: l.errPos}
+	}
 
 	pos := l.position()
 
@@ -60,7 +66,12 @@ func (l *Lexer) NextToken() token.Token {
 		tok = newToken(token.RBRACK, l.ch, pos)
 	case '"':
 		tok.Type = token.STRING
-		tok.Literal = l.readString()
+		tok.Literal = l.readString(pos)
+		if l.err != "" {
+			tok.Type = token.ILLEGAL
+			tok.Literal = l.err
+			l.errSeen = true
+		}
 		tok.Position = pos
 	case '-':
 		// Check if this is a negative number literal
@@ -71,16 +82,7 @@ func (l *Lexer) NextToken() token.Token {
 			tok.Position = pos
 			return tok
 		}
-		// Check if this is part of an identifier (hyphenated key like "lib-a")
-		if peek := l.peekChar(); peek != 0 && (isLetter(peek) || isUnicode(peek)) {
-			// Read as identifier starting with hyphen
-			ident := l.readIdentifier()
-			tok.Type = token.IDENT
-			tok.Literal = ident
-			tok.Position = pos
-			return tok
-		}
-		// Otherwise, minus is not supported in config files (no arithmetic)
+		// A minus sign is only valid as the prefix of a number.
 		tok = newToken(token.ILLEGAL, l.ch, pos)
 	default:
 		if isLetter(l.ch) || isUnicode(l.ch) {
@@ -106,6 +108,11 @@ func (l *Lexer) NextToken() token.Token {
 // Position returns the current lexer position.
 func (l *Lexer) Position() token.Position {
 	return l.position()
+}
+
+// Err reports a lexical error and its source position, if one occurred.
+func (l *Lexer) Err() (token.Position, string) {
+	return l.errPos, l.err
 }
 
 func (l *Lexer) position() token.Position {
@@ -142,17 +149,22 @@ func (l *Lexer) peekChar() rune {
 
 func (l *Lexer) readIdentifier() string {
 	pos := l.pos - 1
-	for isLetter(l.ch) || isDigit(l.ch) || isUnicode(l.ch) || l.ch == '-' {
+	for isLetter(l.ch) || isDigit(l.ch) || isUnicode(l.ch) {
 		l.readChar()
 	}
 	return string(l.input[pos : l.pos-1])
 }
 
-func (l *Lexer) readString() string {
+func (l *Lexer) readString(start token.Position) string {
 	pos := l.pos // position after opening quote
+	terminated := false
 	for {
 		l.readChar()
-		if l.ch == '"' || l.ch == 0 {
+		if l.ch == '"' {
+			terminated = true
+			break
+		}
+		if l.ch == 0 {
 			break
 		}
 		// Handle escape sequences
@@ -160,7 +172,17 @@ func (l *Lexer) readString() string {
 			l.readChar()
 		}
 	}
-	result := string(l.input[pos : l.pos-1])
+	end := l.pos - 1
+	if !terminated {
+		end = len(l.input)
+	}
+	if end < pos {
+		end = pos
+	}
+	result := string(l.input[pos:end])
+	if !terminated {
+		l.setError(start, "unterminated string literal")
+	}
 	return unescapeString(result)
 }
 
@@ -195,10 +217,6 @@ func (l *Lexer) readNumber() string {
 		}
 	}
 	result := string(l.input[pos : l.pos-1])
-	// Strip underscores so strconv.ParseFloat receives clean digits
-	if strings.Contains(result, "_") {
-		result = strings.ReplaceAll(result, "_", "")
-	}
 	return result
 }
 
@@ -222,22 +240,36 @@ func (l *Lexer) skipComment() {
 				continue
 			}
 			if next == '*' {
+				commentPos := l.position()
 				// Block comment: skip to closing */
 				l.readChar() // consume '/'
 				l.readChar() // consume '*'
+				closed := false
 				for l.ch != 0 {
 					if l.ch == '*' && l.pos < len(l.input) && l.input[l.pos] == '/' {
 						l.readChar() // consume '*'
 						l.readChar() // consume '/'
+						closed = true
 						break
 					}
 					l.readChar()
+				}
+				if !closed {
+					l.setError(commentPos, "unterminated block comment")
+					return
 				}
 				l.skipWhitespace()
 				continue
 			}
 		}
 		return
+	}
+}
+
+func (l *Lexer) setError(pos token.Position, message string) {
+	if l.err == "" {
+		l.err = message
+		l.errPos = pos
 	}
 }
 

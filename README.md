@@ -2,7 +2,12 @@
 
 > **Declarative, schema-driven data format for TulipScript**
 
-A type-safe, declarative data format that uses `.tlps` files with a simple, readable syntax based on TulipScript's `const` declarations. Designed as a drop-in replacement for `encoding/json` with enhanced features for schema validation, type safety, and structured data modeling.
+A type-safe, declarative data format that uses `.tlps` files with a simple, readable syntax based on TulipScript's `const` declarations. It provides schema validation, type safety, and structured data modeling, but is not a drop-in replacement for `encoding/json`.
+
+The current development contract is `TLPS v0.3.0`. It uses an implicit
+document root containing every top-level constant and an optional final
+`default name;` selector. The selector only chooses the convenience default
+decode target and never changes the root or named values.
 
 ---
 
@@ -14,7 +19,7 @@ A type-safe, declarative data format that uses `.tlps` files with a simple, read
 - 🔒 **Type Safety**: Compile-time guarantees with automatic struct mapping
 - 💬 **Documentation-First**: Comments support means your schema documents itself
 - 🌍 **Unicode-Native**: Full international character support out of the box
-- ⚡ **Developer Experience**: Familiar Go API that drops in wherever you use `encoding/json`
+- ⚡ **Developer Experience**: Familiar Go API with explicit document and named-value operations
 
 ---
 
@@ -79,18 +84,46 @@ func main() {
 ### File Parsing
 
 ```go
-var config struct {
-    Name    string   `tlps:"name"`
-    Version string   `tlps:"version"`
-    Modules []string `tlps:"modules"`
-}
+package main
 
-// Parse from .tlps file
-err := tlps.UnmarshalFile("project.tlps", &config)
-if err != nil {
-    panic(err)
+import (
+    "fmt"
+    "os"
+
+    "github.com/nathansandev/tlps"
+)
+
+func main() {
+    path := "project.tlps"
+    defer os.Remove(path)
+    if err := os.WriteFile(path, []byte(`const name = "demo";`), 0600); err != nil {
+        panic(err)
+    }
+    doc, err := tlps.ParseFileWithLimits(path, tlps.DefaultLimits())
+    if err != nil {
+        panic(err)
+    }
+    var config struct {
+        Name string `tlps:"name"`
+    }
+    if err := doc.Decode(&config); err != nil {
+        panic(err)
+    }
+    fmt.Println(config.Name)
 }
+// Output:
+// demo
 ```
+
+`ParseFile` uses `DefaultLimits`. Use `ParseFileWithLimits` for untrusted files
+or applications that need a smaller input, depth, declaration, collection,
+string, or materialization budget.
+
+Older releases exposed `UnmarshalFile`. Migrate by calling `ParseFile` (or
+`ParseFileWithLimits`) and then `Decode`, `DecodeNamed`, or `DecodeDefault`.
+The old `token.RETURN` selector was replaced by the final `default name;`
+declaration, and callers that used the token package must switch to
+`token.DEFAULT`.
 
 ### Marshaling
 
@@ -112,6 +145,74 @@ fmt.Println(string(data))
 // Output:
 // const host = "localhost";
 // const port = 8080;
+```
+
+Anonymous Go fields are structural fields in TLPS, not promoted fields. An
+anonymous `Base` field is encoded as `base` by lowerCamelCase, or by its
+explicit `tlps` tag, and its contents remain nested:
+
+```go
+package main
+
+import (
+    "fmt"
+
+    "github.com/nathansandev/tlps"
+)
+
+type Base struct {
+    Host string `tlps:"host"`
+}
+
+type Config struct {
+    Base
+    Port int `tlps:"port"`
+}
+
+func main() {
+    var config struct {
+        Config Config `tlps:"config"`
+    }
+    if err := tlps.Unmarshal([]byte(`const config = { base: { host: "localhost" }, port: 8080 };`), &config); err != nil {
+        panic(err)
+    }
+    fmt.Printf("%s %d\n", config.Config.Host, config.Config.Port)
+}
+// Output:
+// localhost 8080
+```
+
+The corresponding marshaled object is
+`config: { base: { host: "localhost" }, port: 8080 }`. Flattened input with
+`host` beside `port` is rejected as an unknown field.
+
+Marshal rejects active reference cycles instead of recursing indefinitely.
+Shared pointers, maps, or slices are allowed when they are reused by separate
+acyclic branches:
+
+```go
+package main
+
+import (
+    "fmt"
+
+    "github.com/nathansandev/tlps"
+)
+
+type Node struct {
+    Next *Node `tlps:"next"`
+}
+
+func main() {
+    node := &Node{}
+    node.Next = node
+    _, err := tlps.Marshal(struct {
+        Node *Node `tlps:"node"`
+    }{Node: node})
+    fmt.Println(err)
+}
+// Output:
+// tlps: cannot marshal cyclic value
 ```
 
 ---
@@ -196,8 +297,13 @@ var config struct {
 
 **Field name mapping priority:**
 1. `tlps` tag → exact match
-2. PascalCase field names → kebab-case (e.g., `HostName` → "host-name")
-3. Exact field name → lowercased version
+2. Untagged Go field names → lowerCamelCase (e.g., `HostName` → "hostName")
+3. Exact Go field name, retained for compatibility
+
+Initialisms are treated as one word, so `URL` becomes `url` and `HTTPServer`
+becomes `httpServer`. When marshaling, the resulting top-level name must be a
+valid TLPS identifier. Explicit tags that are invalid top-level names are
+rejected, while invalid nested object keys are quoted.
 
 ---
 
@@ -252,13 +358,49 @@ tlps: 2:1: duplicate struct definition: 'Weapon'
 ## 📚 API Reference
 
 ### `Unmarshal(data []byte, v any) error`
-Parses tlps data and stores the result in `v`. `v` must be a non-nil pointer to a struct or map.
+Parses TLPS data and decodes the complete implicit root into `v`.
 
-### `UnmarshalFile(path string, v any) error`
+### `Parse(data []byte) (*Document, error)`
+Parses a document whose root contains every top-level `const` in source order.
+
+### `ParseFile(path string) (*Document, error)`
 Reads and parses a `.tlps` file.
+
+### `ParseFileWithLimits(path string, limits Limits) (*Document, error)`
+Reads and parses a file with bounded input reading before allocation. File and
+limit errors use the `tlps:` error prefix.
+
+### `Document` decoding
+`Names` and `Has` inspect root children. `DecodeNamed` selects one child by
+exact name. `DecodeDefault` selects the child named by a final `default name;`
+declaration. The selector never changes the root.
+
+Every top-level `const` remains in the implicit root. References are
+backward-only and are shared internally while parsing. Generic map and
+interface decoding receives defensive deep copies. Each decode uses one
+traversal budget for typed and generic values, enforcing `MaxValueNodes` and
+`MaxDepth`; `Decode` aggregates the budget across all root constants, while
+`DecodeNamed` and `DecodeDefault` each start a fresh budget. Typed decoding
+retains source positions for type and unknown-field diagnostics.
+
+`Decode` is strict for structs: every top-level const must match a destination
+field, otherwise it returns `ErrUnknownField`. Use `DecodeNamed` when a
+document contains multiple named values but only one belongs to a destination.
+
+`UnmarshalNamed` and `UnmarshalDefault` are byte-slice convenience forms.
+
+### `Number`
+Generic map and interface decoding preserves number spelling as `Number`.
+Use `Int64`, `Uint64`, or `Float64` for explicit conversion.
 
 ### `Marshal(v any) ([]byte, error)`
 Returns the tlps encoding of `v`.
+
+Top-level names must be valid TLPS identifiers. Nested object keys that are not
+identifiers are quoted. `Number` values are validated before emission, maps
+must have string keys, non-finite floating-point values are rejected, and
+active reference cycles are rejected with `tlps: cannot marshal cyclic value`.
+Anonymous Go fields are emitted as named nested fields, never flattened.
 
 ### `NewDecoder(r io.Reader) *Decoder`
 Creates a decoder that reads from an input stream.
@@ -287,3 +429,5 @@ Creates an encoder that writes to an output stream.
 
 - **[TulipScript](https://github.com/nathansandev/tulipscript)** - Main language repository
 - **[Garden](https://github.com/nathansandev/tulipscript/tree/main/cmd/garden)** - Package manager powered by tlps
+
+Last reviewed: 2026-08-27

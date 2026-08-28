@@ -28,4 +28,7 @@ var (
 	// ErrStructConstConflict: a struct shares its name with a const
 	// declared in the same file (in either order).
 	ErrStructConstConflict = errors.New("name conflicts with struct/const")
+
+	// ErrDuplicateKey indicates that an object literal repeats a key.
+	ErrDuplicateKey = errors.New("duplicate object key")
 )

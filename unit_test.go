@@ -2,10 +2,131 @@ package tlps
 
 import (
 	"bytes"
+	"errors"
+	"math"
 	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/nathansandev/tlps/lexer"
+	"github.com/nathansandev/tlps/token"
 )
+
+// Document and builder behavior.
+func TestDocumentNamedDecodeDoesNotChangeRoot(t *testing.T) {
+	doc, err := Parse([]byte(`
+		const first = { value: 1 };
+		const second = { value: 2 };
+		default first;
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type value struct {
+		Value int `tlps:"value"`
+	}
+	var selected value
+	if err := doc.DecodeNamed("second", &selected); err != nil {
+		t.Fatal(err)
+	}
+	if selected.Value != 2 {
+		t.Fatalf("selected value = %d, want 2", selected.Value)
+	}
+	var root map[string]any
+	if err := doc.Decode(&root); err != nil {
+		t.Fatal(err)
+	}
+	if len(root) != 2 || !doc.Has("first") || !doc.Has("second") {
+		t.Fatalf("root = %#v, want both named values", root)
+	}
+}
+
+func TestDocumentReferencesAreBackwardOnly(t *testing.T) {
+	doc, err := Parse([]byte(`const base = { value: 7 }; const copy = base;`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var value map[string]any
+	if err := doc.DecodeNamed("copy", &value); err != nil {
+		t.Fatal(err)
+	}
+	if value["value"] != Number("7") {
+		t.Fatalf("copy = %#v", value)
+	}
+	if _, err := Parse([]byte(`const copy = base; const base = 7;`)); err == nil {
+		t.Fatal("forward reference should fail")
+	}
+}
+
+func TestDocumentRejectsDuplicateKeysAndInvalidDefault(t *testing.T) {
+	if _, err := Parse([]byte(`const value = { key: 1, key: 2 };`)); !errors.Is(err, ErrDuplicateKey) {
+		t.Fatalf("duplicate key error = %v", err)
+	}
+	if _, err := Parse([]byte(`const value = 1; default value; const other = 2;`)); err == nil {
+		t.Fatal("declaration after default should fail")
+	}
+	if _, err := Parse([]byte(`const value = 1; default missing;`)); err == nil {
+		t.Fatal("default target must exist")
+	}
+}
+
+func TestDefaultIsValidObjectKey(t *testing.T) {
+	var root map[string]any
+	if err := Unmarshal([]byte(`const config = { default: "r--" };`), &root); err != nil {
+		t.Fatal(err)
+	}
+	if root["config"].(map[string]any)["default"] != "r--" {
+		t.Fatalf("root = %#v", root)
+	}
+}
+
+func TestDocumentLimitsAndBuilder(t *testing.T) {
+	limits := DefaultLimits()
+	limits.MaxArrayEntries = 1
+	if _, err := ParseWithLimits([]byte(`const values = [1, 2];`), limits); err == nil {
+		t.Fatal("array limit should fail")
+	}
+	b := NewBuilder()
+	if err := b.Const("alpha", map[string]any{"value": 3}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Const("beta", "ok"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Default("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := b.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := doc.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse(data); err != nil {
+		t.Fatalf("marshaled document is not parseable: %v", err)
+	}
+	if err := b.Default("beta"); err == nil {
+		t.Fatal("repeated default declarations should fail")
+	}
+	if err := NewBuilder().Const("bad name", 1); err == nil {
+		t.Fatal("invalid builder names should fail")
+	}
+}
+
+func TestDecoderEnforcesInputLimitWhileReading(t *testing.T) {
+	decoder := NewDecoder(strings.NewReader(`const value = "too large";`))
+	limits := DefaultLimits()
+	limits.MaxInputBytes = 8
+	decoder.SetLimits(limits)
+	if _, err := decoder.Parse(); err == nil {
+		t.Fatal("stream decoder should reject input over the configured byte limit")
+	}
+}
 
 // BasicConfig uses float64 for all number types to match TulipScript's number type.
 type BasicConfig struct {
@@ -15,6 +136,7 @@ type BasicConfig struct {
 	Version float64 `tlps:"version"`
 }
 
+// Primitive and collection decoding.
 func TestUnmarshalBasicTypes(t *testing.T) {
 	input := []byte(`
 		const host = "localhost";
@@ -54,7 +176,7 @@ func TestUnmarshalNullableTypes(t *testing.T) {
 		Name     *string  `tlps:"name"`
 		Port     *float64 `tlps:"port"`
 		Enabled  *bool    `tlps:"enabled"`
-		Required  string   `tlps:"required"`
+		Required string   `tlps:"required"`
 	}
 
 	var cfg Config
@@ -84,26 +206,19 @@ func TestUnmarshalNullableTypes(t *testing.T) {
 	}
 }
 
-func TestUnmarshalStrictNumberType(t *testing.T) {
+func TestUnmarshalExactInteger(t *testing.T) {
 	input := []byte(`const port = 8080;`)
 
-	// Using int field should fail with clear error
 	var cfg struct {
 		Port int `tlps:"port"`
 	}
 
 	err := Unmarshal(input, &cfg)
-	if err == nil {
-		t.Fatal("expected error for int field, got nil")
+	if err != nil {
+		t.Fatalf("exact integer decode failed: %v", err)
 	}
-
-	// Verify the error message is helpful
-	errMsg := err.Error()
-	if !strings.Contains(errMsg, "float64") {
-		t.Errorf("error should mention float64: %s", errMsg)
-	}
-	if !strings.Contains(errMsg, "use float64 instead") {
-		t.Errorf("error should suggest using float64: %s", errMsg)
+	if cfg.Port != 8080 {
+		t.Errorf("Port = %d, want 8080", cfg.Port)
 	}
 }
 
@@ -131,8 +246,8 @@ func TestUnmarshalNegativeNumbers(t *testing.T) {
 	`)
 
 	var cfg struct {
-		Temp    float64 `tlps:"temp"`
-		Offset  float64 `tlps:"offset"`
+		Temp   float64 `tlps:"temp"`
+		Offset float64 `tlps:"offset"`
 	}
 
 	err := Unmarshal(input, &cfg)
@@ -492,8 +607,7 @@ func TestUnmarshalToMap(t *testing.T) {
 	if cfg["host"] != "localhost" {
 		t.Errorf("cfg[host] = %v, want localhost", cfg["host"])
 	}
-	// Port will be float64 because map value type is any
-	if port, ok := cfg["port"].(float64); !ok || port != 8080 {
+	if port, ok := cfg["port"].(Number); !ok || port.String() != "8080" {
 		t.Errorf("cfg[port] = %v, want 8080", cfg["port"])
 	}
 }
@@ -608,8 +722,7 @@ func TestUnmarshalNilPointer(t *testing.T) {
 	}
 }
 
-// --- Marshal Tests ---
-
+// Marshal tests.
 func TestMarshalBasicTypes(t *testing.T) {
 	config := BasicConfig{
 		Host:    "localhost",
@@ -706,7 +819,7 @@ func TestMarshalNestedStruct(t *testing.T) {
 func TestMarshalMap(t *testing.T) {
 	cfg := map[string]any{
 		"host": "localhost",
-		"port": 8080.0,  // Use float64 literal
+		"port": 8080.0, // Use float64 literal
 	}
 
 	output, err := Marshal(cfg)
@@ -738,7 +851,7 @@ func TestMarshalNullPointer(t *testing.T) {
 	}
 }
 
-// --- Round Trip Tests ---
+// Round-trip tests.
 
 func TestRoundTripBasic(t *testing.T) {
 	original := BasicConfig{
@@ -856,7 +969,7 @@ func TestRoundTripWithNonNullPointer(t *testing.T) {
 	}
 }
 
-// --- Decoder / Encoder Tests ---
+// Streaming decoder and encoder tests.
 
 func TestDecoder(t *testing.T) {
 	input := `const host = "localhost"; const port = 8080;`
@@ -898,57 +1011,18 @@ func TestEncoder(t *testing.T) {
 	if !strings.Contains(output, `const host = "localhost"`) {
 		t.Errorf("expected host in output, got:\n%s", output)
 	}
-}
 
-// --- UnmarshalFile Tests ---
-
-func TestUnmarshalFile(t *testing.T) {
-	content := `const host = "localhost"; const port = 8080;`
-	tmpfile, err := os.CreateTemp("", "config*.tlp")
-	if err != nil {
-		t.Fatal(err)
+	buf.Reset()
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(map[string]any{"meta": map[string]any{"host": "localhost"}}); err != nil {
+		t.Fatalf("indented Encoder.Encode failed: %v", err)
 	}
-	defer func() {
-		if err := os.Remove(tmpfile.Name()); err != nil {
-			t.Logf("Warning: failed to remove temp file: %v", err)
-		}
-	}()
-
-	if _, err := tmpfile.WriteString(content); err != nil {
-		t.Fatal(err)
-	}
-	if err := tmpfile.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	var cfg struct {
-		Host string  `tlps:"host"`
-		Port float64 `tlps:"port"`
-	}
-
-	err = UnmarshalFile(tmpfile.Name(), &cfg)
-	if err != nil {
-		t.Fatalf("UnmarshalFile failed: %v", err)
-	}
-
-	if cfg.Host != "localhost" {
-		t.Errorf("Host = %q, want localhost", cfg.Host)
-	}
-	if cfg.Port != 8080 {
-		t.Errorf("Port = %f, want %f", cfg.Port, 8080.0)
+	if !strings.Contains(buf.String(), "  host:") {
+		t.Errorf("expected configured indentation, got:\n%s", buf.String())
 	}
 }
 
-func TestUnmarshalFileNotFound(t *testing.T) {
-	var cfg struct{}
-	err := UnmarshalFile("/nonexistent/file.tlp", &cfg)
-	if err == nil {
-		t.Error("expected error for non-existent file")
-	}
-}
-
-// --- Unicode Tests ---
-
+// Language forms, identifiers, and diagnostics.
 func TestUnmarshalUnicodeIdentifiers(t *testing.T) {
 	input := []byte(`
 		const 🚀_port = 9000;
@@ -961,15 +1035,15 @@ func TestUnmarshalUnicodeIdentifiers(t *testing.T) {
 		t.Fatalf("Unmarshal with Unicode identifiers failed: %v", err)
 	}
 
-	if cfg["🚀_port"] != float64(9000) {
+	if cfg["🚀_port"] != Number("9000") {
 		t.Errorf("🚀_port = %v, want 9000", cfg["🚀_port"])
 	}
-	if cfg["用户数量"] != float64(100) {
+	if cfg["用户数量"] != Number("100") {
 		t.Errorf("用户数量 = %v, want 100", cfg["用户数量"])
 	}
 }
 
-// --- Error Path Tests ---
+// Error-path tests.
 
 func TestUnmarshalRejectsExpressions(t *testing.T) {
 	tests := []struct {
@@ -1004,7 +1078,7 @@ func TestUnmarshalDuplicateConst(t *testing.T) {
 	}
 }
 
-// --- Edge Case Tests ---
+// Edge-case tests.
 
 func TestUnmarshalEmptyInput(t *testing.T) {
 	var cfg map[string]any
@@ -1092,20 +1166,30 @@ func TestUnmarshalArrayOverflowFixedArray(t *testing.T) {
 	}
 }
 
-func TestUnmarshalReturnStatement(t *testing.T) {
+func TestDocumentRootAndDefault(t *testing.T) {
 	input := []byte(`
 		const defaults = { host: "0.0.0.0", port: 80 };
 		const production = { host: "example.com", port: 443 };
-		return production;
+		default production;
 	`)
+
+	doc, err := Parse(input)
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	if got := doc.Names(); len(got) != 2 || got[0] != "defaults" || got[1] != "production" {
+		t.Fatalf("Names = %#v, want source order", got)
+	}
+	if name, ok := doc.DefaultName(); !ok || name != "production" {
+		t.Fatalf("DefaultName = %q, %v", name, ok)
+	}
 
 	var cfg struct {
 		Host string  `tlps:"host"`
 		Port float64 `tlps:"port"`
 	}
-	err := Unmarshal(input, &cfg)
-	if err != nil {
-		t.Fatalf("return statement failed: %v", err)
+	if err := doc.DecodeDefault(&cfg); err != nil {
+		t.Fatalf("DecodeDefault failed: %v", err)
 	}
 	if cfg.Host != "example.com" {
 		t.Errorf("Host = %q, want %q", cfg.Host, "example.com")
@@ -1113,9 +1197,18 @@ func TestUnmarshalReturnStatement(t *testing.T) {
 	if cfg.Port != 443 {
 		t.Errorf("Port = %f, want %f", cfg.Port, 443.0)
 	}
+
+	var root map[string]any
+	if err := doc.Decode(&root); err != nil {
+		t.Fatalf("Decode root failed: %v", err)
+	}
+	if !doc.Has("defaults") || !doc.Has("production") || root["defaults"] == nil {
+		t.Fatalf("root lost a top-level value: %#v", root)
+	}
 }
 
-func TestUnmarshalReturnNonMap(t *testing.T) {
+// Struct schemas and instantiations.
+func TestReturnIsNotTLPS(t *testing.T) {
 	input := []byte(`
 		const x = 42;
 		return x;
@@ -1126,24 +1219,11 @@ func TestUnmarshalReturnNonMap(t *testing.T) {
 	}
 	err := Unmarshal(input, &cfg)
 	if err == nil {
-		t.Error("expected error when return target is not a map")
+		t.Error("expected return to be rejected")
 	}
 }
 
-func TestUnmarshalReturnUnknown(t *testing.T) {
-	input := []byte(`
-		const x = 1;
-		return nonexistent;
-	`)
-
-	var cfg struct{}
-	err := Unmarshal(input, &cfg)
-	if err == nil {
-		t.Error("expected error when return target does not exist")
-	}
-}
-
-func TestUnmarshalUnknownConstIgnored(t *testing.T) {
+func TestUnmarshalUnknownConstRejected(t *testing.T) {
 	input := []byte(`
 		const known = "value";
 		const unknown_field = 99;
@@ -1153,38 +1233,36 @@ func TestUnmarshalUnknownConstIgnored(t *testing.T) {
 		Known string `tlps:"known"`
 	}
 	err := Unmarshal(input, &cfg)
-	if err != nil {
-		t.Fatalf("unknown const should be ignored, got: %v", err)
-	}
-	if cfg.Known != "value" {
-		t.Errorf("Known = %q, want %q", cfg.Known, "value")
+	if err == nil {
+		t.Fatal("unknown const should be rejected")
 	}
 }
 
 func TestUnmarshalStructEmbedding(t *testing.T) {
-	type Inner struct {
+	type Base struct {
 		Host string `tlps:"host"`
 	}
 	type Outer struct {
-		Inner
+		Base
 		Port float64 `tlps:"port"`
 	}
 
 	input := []byte(`
-		const host = "localhost";
-		const port = 8080;
+		const config = { base: { host: "localhost" }, port: 8080 };
 	`)
 
-	var cfg Outer
+	var cfg struct {
+		Config Outer `tlps:"config"`
+	}
 	err := Unmarshal(input, &cfg)
 	if err != nil {
 		t.Fatalf("struct embedding failed: %v", err)
 	}
-	if cfg.Host != "localhost" {
-		t.Errorf("Host = %q, want %q", cfg.Host, "localhost")
+	if cfg.Config.Host != "localhost" {
+		t.Errorf("Config.Host = %q, want %q", cfg.Config.Host, "localhost")
 	}
-	if cfg.Port != 8080 {
-		t.Errorf("Port = %f, want %f", cfg.Port, 8080.0)
+	if cfg.Config.Port != 8080 {
+		t.Errorf("Config.Port = %f, want %f", cfg.Config.Port, 8080.0)
 	}
 }
 
@@ -1223,16 +1301,16 @@ func TestErrorContextFormatting(t *testing.T) {
 			wantContext: true,
 		},
 		{
-			name:        "type mismatch in const - no context (applied later)",
+			name:        "type mismatch in const - retains context",
 			input:       `const value = { port: "string" };`,
-			wantLine:    "",
-			wantContext: false, // Stored value errors don't have context
+			wantLine:    `1 | const value = { port: "string" };`,
+			wantContext: true,
 		},
 		{
-			name:        "type mismatch via return - no context (stored value)",
-			input:       `const port = "string"; return port;`,
-			wantLine:    "",
-			wantContext: false, // Stored value errors don't have context
+			name:        "type mismatch via default - retains context",
+			input:       `const port = "string"; default port;`,
+			wantLine:    `1 | const port = "string"; default port;`,
+			wantContext: true,
 		},
 	}
 
@@ -1268,7 +1346,8 @@ func TestErrorContextFormatting(t *testing.T) {
 					t.Errorf("error should have valid position, got: %s", errMsg)
 				}
 			} else {
-				// Stored value errors should NOT have context
+				// Cases that opt out of context must not include deferred source
+				// details.
 				if strings.Contains(errMsg, "1 |") {
 					t.Errorf("stored value error should not contain source context, got: %s", errMsg)
 				}
@@ -1293,18 +1372,8 @@ func TestUnmarshalUnexportedFieldAssignment(t *testing.T) {
 	}
 
 	err := Unmarshal(input, &cfg)
-	if err != nil {
-		t.Fatalf("Unmarshal failed: %v", err)
-	}
-
-	// Exported field should be set
-	if cfg.Value.Exported != 42 {
-		t.Errorf("Exported field = %f, want 42", cfg.Value.Exported)
-	}
-
-	// Unexported field should not be set (remains zero value)
-	if cfg.Value.unexported != 0 {
-		t.Errorf("unexported field should remain 0, got %f", cfg.Value.unexported)
+	if err == nil {
+		t.Fatal("unknown unexported field should be rejected")
 	}
 }
 
@@ -1334,7 +1403,7 @@ func TestUnmarshalSetGoValueUnexportedField(t *testing.T) {
 	}
 }
 
-// --- Hyphenated Keys Tests ---
+// Hyphenated-key tests.
 
 func TestUnmarshalHyphenatedKeys(t *testing.T) {
 	// Hyphenated keys must be quoted strings (e.g., "lib-a") since
@@ -1396,8 +1465,8 @@ func TestUnmarshalQuotedStringKeys(t *testing.T) {
 	}
 }
 
-func TestRoundTripHyphenatedKeys(t *testing.T) {
-	// Test that we can marshal and unmarshal hyphenated keys
+func TestMarshalRejectsHyphenatedTopLevelKeys(t *testing.T) {
+	// Hyphenated names are valid nested object keys, but not top-level const names.
 	original := map[string]any{
 		"lib-a": map[string]any{
 			"version": "1.0.0",
@@ -1407,62 +1476,24 @@ func TestRoundTripHyphenatedKeys(t *testing.T) {
 		},
 	}
 
-	// Marshal
-	data, err := Marshal(original)
-	if err != nil {
-		t.Fatalf("Marshal failed: %v", err)
-	}
-
-	// Verify the marshaled output contains hyphenated const names
-	output := string(data)
-	if !strings.Contains(output, "const lib-a =") {
-		t.Errorf("Expected 'const lib-a =' in output, got:\n%s", output)
-	}
-	if !strings.Contains(output, "const web-framework =") {
-		t.Errorf("Expected 'const web-framework =' in output, got:\n%s", output)
-	}
-
-	// Unmarshal
-	var decoded map[string]any
-	err = Unmarshal(data, &decoded)
-	if err != nil {
-		t.Fatalf("Unmarshal failed: %v", err)
-	}
-
-	// Verify the round trip
-	if len(decoded) != len(original) {
-		t.Errorf("Decoded map has %d keys, want %d", len(decoded), len(original))
-	}
-
-	for key := range original {
-		if _, ok := decoded[key]; !ok {
-			t.Errorf("Key %q missing after round trip", key)
-		}
+	if _, err := Marshal(original); err == nil {
+		t.Fatal("Marshal should reject hyphenated top-level const names")
 	}
 }
 
-func TestMarshalHyphenatedStructField(t *testing.T) {
+func TestMarshalRejectsHyphenatedTopLevelStructField(t *testing.T) {
 	type Config struct {
-		LibA          map[string]any `tlps:"lib-a"`
-		WebFramework  map[string]any `tlps:"web-framework"`
+		LibA         map[string]any `tlps:"lib-a"`
+		WebFramework map[string]any `tlps:"web-framework"`
 	}
 
 	cfg := Config{
-		LibA: map[string]any{"version": "1.0.0"},
+		LibA:         map[string]any{"version": "1.0.0"},
 		WebFramework: map[string]any{"version": "2.0.0"},
 	}
 
-	output, err := Marshal(cfg)
-	if err != nil {
-		t.Fatalf("Marshal failed: %v", err)
-	}
-
-	outputStr := string(output)
-	if !strings.Contains(outputStr, "const lib-a =") {
-		t.Errorf("Expected 'const lib-a =' in output, got:\n%s", outputStr)
-	}
-	if !strings.Contains(outputStr, "const web-framework =") {
-		t.Errorf("Expected 'const web-framework =' in output, got:\n%s", outputStr)
+	if _, err := Marshal(cfg); err == nil {
+		t.Fatal("Marshal should reject hyphenated top-level struct field names")
 	}
 }
 
@@ -1531,7 +1562,7 @@ func TestUnmarshalMixedKeyStyles(t *testing.T) {
 	}
 }
 
-// --- Struct Definition Tests (P4-T1) ---
+// Struct-definition tests.
 
 type structDefWeapon struct {
 	Name   string  `tlps:"name"`
@@ -1555,7 +1586,7 @@ type structDefPlayer struct {
 }
 
 func TestUnmarshalStructDefinition(t *testing.T) {
-	// Happy-path cases: each input must parse into an empty struct{}
+	// Valid inputs must parse into an empty struct{}
 	// without error. The list is data-driven so adding a new variant
 	// is a one-line change.
 	okCases := []struct {
@@ -1584,7 +1615,7 @@ func TestUnmarshalStructDefinition(t *testing.T) {
 		})
 	}
 
-	// Error cases: each input must produce a specific structural error
+	// Invalid inputs must produce a specific structural error
 	// identified by a sentinel. For errors without a sentinel (missing
 	// name, missing brace, etc.) the test just asserts that *some* error
 	// is returned.
@@ -1610,7 +1641,7 @@ func TestUnmarshalStructDefinition(t *testing.T) {
 	}
 }
 
-// --- Struct Instantiation Tests (P4-T2) ---
+// Struct-instantiation tests.
 
 func TestUnmarshalStructInstantiation(t *testing.T) {
 	type pointCfg struct {
@@ -1775,9 +1806,9 @@ func TestUnmarshalStructInstantiation(t *testing.T) {
 	})
 }
 
-// --- Backward Compatibility Tests (P4-T3) ---
+// Current language-form tests.
 
-func TestUnmarshalBackwardCompatibility(t *testing.T) {
+func TestUnmarshalCurrentLanguageForms(t *testing.T) {
 	t.Run("anonymous map syntax unchanged", func(t *testing.T) {
 		input := `const server = { host: "localhost", port: 8080 };`
 		var cfg struct {
@@ -1802,9 +1833,9 @@ func TestUnmarshalBackwardCompatibility(t *testing.T) {
 			const tls = true;
 		`
 		var cfg struct {
-			Host string `tlps:"host"`
+			Host string  `tlps:"host"`
 			Port float64 `tlps:"port"`
-			TLS  bool   `tlps:"tls"`
+			TLS  bool    `tlps:"tls"`
 		}
 		assertUnmarshalOK(t, input, &cfg)
 		if cfg.Host != "example.com" || cfg.Port != 443 || !cfg.TLS {
@@ -1895,13 +1926,12 @@ func TestUnmarshalBackwardCompatibility(t *testing.T) {
 	})
 }
 
-// --- Struct Error Context Tests (P4-T5) ---
+// Struct error-context tests.
 
 func TestStructErrorContext(t *testing.T) {
-	// Each of these is "any error, but it must include position info
-	// and a relevant identifier". The sentinel check guarantees it's the
-	// right *kind* of error, and assertPositionalError guarantees the
-	// position machinery is wired up.
+	// Each case must include source-position information and a relevant
+	// identifier. Sentinel checks verify the error category, while
+	// assertPositionalError verifies the position metadata.
 	cases := []struct {
 		name     string
 		input    string
@@ -1929,7 +1959,7 @@ func TestStructErrorContext(t *testing.T) {
 	}
 }
 
-// --- Deep-copy default tests ---
+// Deep-copy default tests.
 
 // Two instantiations of the same struct with a complex default value
 // must not share the same backing slice/map. Mutating one must not
@@ -1985,4 +2015,668 @@ func TestStructDefaultsAreDeepCopied(t *testing.T) {
 			t.Errorf("map defaults are shared: mutating a's meta affected b's")
 		}
 	})
+}
+
+// References, limits, naming, and deterministic traversal.
+func TestReferencesShareParseTreeAndCloneAtExposure(t *testing.T) {
+	doc, err := Parse([]byte(`const base = { value: 1 }; const first = base; const second = base;`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.values["base"] != doc.values["first"] || doc.values["base"] != doc.values["second"] {
+		t.Fatal("references should share the immutable parse tree")
+	}
+
+	var root map[string]any
+	if err := doc.Decode(&root); err != nil {
+		t.Fatal(err)
+	}
+	root["first"].(map[string]any)["value"] = Number("99")
+	if got := root["second"].(map[string]any)["value"]; got != Number("1") {
+		t.Fatalf("exposed reference values share mutable storage: got %v", got)
+	}
+}
+
+func TestLexerUnterminatedStringDoesNotPanic(t *testing.T) {
+	for _, input := range []string{`"`, `"\`} {
+		t.Run(input, func(t *testing.T) {
+			lex := lexer.New(input)
+			tok := lex.NextToken()
+			if tok.Type != token.ILLEGAL {
+				t.Fatalf("token type = %v, want illegal", tok.Type)
+			}
+		})
+	}
+}
+
+func TestReferenceMaterializationHonorsNodeLimit(t *testing.T) {
+	limits := DefaultLimits()
+	limits.MaxValueNodes = 3
+	doc, err := ParseWithLimits([]byte(`const base = { value: 1 }; const copy = base;`), limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]any
+	if err := doc.Decode(&root); err == nil || !strings.Contains(err.Error(), "materialization") {
+		t.Fatalf("Decode error = %v, want bounded materialization error", err)
+	}
+}
+
+func TestTypedReferenceExpansionHonorsNodeLimit(t *testing.T) {
+	input := `
+		const leaf = { value: 1 };
+		const levelOne = [leaf, leaf];
+		const levelTwo = [levelOne, levelOne];
+		const copies = [levelTwo, levelTwo];
+	`
+	limits := DefaultLimits()
+	limits.MaxValueNodes = 11
+	doc, err := ParseWithLimits([]byte(input), limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var target [][][]map[string]int
+	err = doc.DecodeNamed("copies", &target)
+	if err == nil || !strings.Contains(err.Error(), "value node limit exceeded") {
+		t.Fatalf("typed DecodeNamed error = %v, want traversal node limit", err)
+	}
+	if !strings.HasPrefix(err.Error(), "tlps:") {
+		t.Fatalf("typed DecodeNamed error = %v, want positioned error", err)
+	}
+}
+
+func TestTypedReferenceExpansionAcrossStructFieldsAndMaps(t *testing.T) {
+	input := `
+		const base = { child: { value: 1 } };
+		const values = { first: base, second: base };
+	`
+	limits := DefaultLimits()
+	limits.MaxValueNodes = 6
+	doc, err := ParseWithLimits([]byte(input), limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type child struct {
+		Value int `tlps:"value"`
+	}
+	type parent struct {
+		Child child `tlps:"child"`
+	}
+	var target map[string]parent
+	if err := doc.DecodeNamed("values", &target); err == nil || !strings.Contains(err.Error(), "value node limit exceeded") {
+		t.Fatalf("typed map/struct Decode error = %v, want traversal node limit", err)
+	}
+}
+
+func TestDecodeNamedHasIndependentTraversalBudget(t *testing.T) {
+	limits := DefaultLimits()
+	limits.MaxValueNodes = 4
+	doc, err := ParseWithLimits([]byte(`const base = { value: 1 }; const first = base; const second = base;`), limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type value struct {
+		Value int `tlps:"value"`
+	}
+	var selected value
+	if err := doc.DecodeNamed("first", &selected); err != nil {
+		t.Fatalf("DecodeNamed should have its own budget: %v", err)
+	}
+	var root map[string]value
+	if err := doc.Decode(&root); err == nil || !strings.Contains(err.Error(), "value node limit exceeded") {
+		t.Fatalf("aggregate Decode error = %v, want traversal node limit", err)
+	}
+}
+
+func TestTypedAndGenericDepthLimitsUseExpandedReferences(t *testing.T) {
+	limits := DefaultLimits()
+	limits.MaxDepth = 2
+	doc, err := ParseWithLimits([]byte(`const base = { value: 1 }; const nested = [base];`), limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var typed []map[string]int
+	err = doc.DecodeNamed("nested", &typed)
+	if err == nil || !strings.Contains(err.Error(), "maximum value depth exceeded") {
+		t.Fatalf("typed depth error = %v, want depth limit", err)
+	}
+	var generic []any
+	err = doc.DecodeNamed("nested", &generic)
+	if err == nil || !strings.Contains(err.Error(), "maximum value depth exceeded") {
+		t.Fatalf("generic depth error = %v, want depth limit", err)
+	}
+}
+
+func TestTraversalBudgetDoesNotChargePointerOrInterfaceWrappers(t *testing.T) {
+	limits := DefaultLimits()
+	limits.MaxValueNodes = 1
+	limits.MaxDepth = 1
+	doc, err := ParseWithLimits([]byte(`const value = 1;`), limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var typed ***int
+	if err := doc.DecodeNamed("value", &typed); err != nil {
+		t.Fatalf("pointer wrappers consumed value budget: %v", err)
+	}
+	if typed == nil || *typed == nil || **typed == nil || ***typed != 1 {
+		t.Fatalf("decoded pointer chain = %#v, want 1", typed)
+	}
+	var generic any
+	if err := doc.DecodeNamed("value", &generic); err != nil {
+		t.Fatalf("interface wrapper consumed value budget: %v", err)
+	}
+	if generic != Number("1") {
+		t.Fatalf("decoded interface = %#v, want Number(1)", generic)
+	}
+}
+
+func TestLowerCamelCaseNaming(t *testing.T) {
+	for _, test := range []struct {
+		input string
+		want  string
+	}{
+		{input: "LibrariesDirectory", want: "librariesDirectory"},
+		{input: "WorkspaceRoot", want: "workspaceRoot"},
+		{input: "URL", want: "url"},
+		{input: "HTTPServer", want: "httpServer"},
+		{input: "ÜberConfig", want: "überConfig"},
+		{input: "API2Server", want: "api2Server"},
+	} {
+		t.Run(test.input, func(t *testing.T) {
+			if got := lowerCamelCase(test.input); got != test.want {
+				t.Fatalf("lowerCamelCase(%q) = %q, want %q", test.input, got, test.want)
+			}
+		})
+	}
+}
+
+func TestLowerCamelCaseMarshalAndDecode(t *testing.T) {
+	type config struct {
+		LibrariesDirectory string
+		WorkspaceRoot      string
+		URL                string
+		HTTPServer         string
+	}
+	want := config{
+		LibrariesDirectory: "libraries",
+		WorkspaceRoot:      "workspace",
+		URL:                "url",
+		HTTPServer:         "server",
+	}
+	data, err := Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"librariesDirectory", "workspaceRoot", "url", "httpServer"} {
+		if !strings.Contains(string(data), "const "+name+" =") {
+			t.Fatalf("marshal output missing %q:\n%s", name, data)
+		}
+	}
+	var got config
+	if err := Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("decoded config = %#v, want %#v", got, want)
+	}
+}
+
+func TestExplicitTagTakesPrecedenceOverGeneratedName(t *testing.T) {
+	type config struct {
+		URL        string `tlps:"httpServer"`
+		HTTPServer string
+	}
+	var got config
+	if err := Unmarshal([]byte(`const httpServer = "tagged";`), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.URL != "tagged" || got.HTTPServer != "" {
+		t.Fatalf("tag precedence result = %#v", got)
+	}
+}
+
+func TestDeterministicObjectTraversalAndStructOverrideOrder(t *testing.T) {
+	input := `const config = { first: "bad", second: 2, third: true };`
+	doc, err := Parse([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := doc.values["config"].objectKeys, []string{"first", "second", "third"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("object keys = %#v, want %#v", got, want)
+	}
+	type config struct {
+		First  float64 `tlps:"first"`
+		Second string  `tlps:"second"`
+		Third  bool    `tlps:"third"`
+	}
+	var firstErr string
+	for i := 0; i < 20; i++ {
+		var got config
+		err := doc.DecodeNamed("config", &got)
+		if err == nil {
+			t.Fatal("invalid object decoded successfully")
+		}
+		if i == 0 {
+			firstErr = err.Error()
+		} else if err.Error() != firstErr {
+			t.Fatalf("diagnostic changed on iteration %d:\nfirst: %s\nnow: %s", i, firstErr, err)
+		}
+	}
+
+	input = `struct Settings { first = 1; second = 2; third = 3 } const value = Settings{third = 30, first = 10}`
+	doc, err = Parse([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst := doc.values["value"]
+	if got, want := inst.objectKeys, []string{"first", "second", "third"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("instantiation keys = %#v, want %#v", got, want)
+	}
+	if got := inst.object["first"].numberVal; got != Number("10") {
+		t.Fatalf("first override = %q, want 10", got)
+	}
+	if got := inst.object["third"].numberVal; got != Number("30") {
+		t.Fatalf("third override = %q, want 30", got)
+	}
+}
+
+// Source positions and malformed input.
+func TestNamedDecodeRetainsNestedPositions(t *testing.T) {
+	doc, err := Parse([]byte("const config = {\n  nested: {\n    bad: \"wrong\"\n  }\n};"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var target struct {
+		Nested struct {
+			Value float64 `tlps:"value"`
+		} `tlps:"nested"`
+	}
+	err = doc.DecodeNamed("config", &target)
+	if err == nil || !errors.Is(err, ErrUnknownField) {
+		t.Fatalf("DecodeNamed error = %v, want unknown field", err)
+	}
+	if !strings.Contains(err.Error(), "3:5") || !strings.Contains(err.Error(), "bad") {
+		t.Fatalf("nested diagnostic lost key position: %v", err)
+	}
+}
+
+func TestDefaultDecodeRetainsNestedTypePosition(t *testing.T) {
+	doc, err := Parse([]byte("const config = {\n  nested: {\n    value: \"wrong\"\n  }\n};\ndefault config;"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var target struct {
+		Nested struct {
+			Value float64 `tlps:"value"`
+		} `tlps:"nested"`
+	}
+	err = doc.DecodeDefault(&target)
+	if err == nil || !strings.Contains(err.Error(), "3:12") || !strings.Contains(err.Error(), "float64") {
+		t.Fatalf("DecodeDefault error = %v, want value position and type", err)
+	}
+}
+
+func TestLexerAndParserRejectUnterminatedLiterals(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		input string
+		want  string
+		col   int
+	}{
+		{name: "string", input: `const value = "unterminated`, want: "unterminated string literal", col: 15},
+		{name: "block comment", input: `/* unterminated`, want: "unterminated block comment", col: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			l := lexer.New(test.input)
+			tok := l.NextToken()
+			for tok.Type != token.ILLEGAL && tok.Type != token.EOF {
+				tok = l.NextToken()
+			}
+			if tok.Type != token.ILLEGAL || tok.Literal != test.want {
+				t.Fatalf("token = %#v, want lexical error %q", tok, test.want)
+			}
+			pos, message := l.Err()
+			if message != test.want || pos.Line != 1 || pos.Column != test.col {
+				t.Fatalf("lexer error = %v, %q", pos, message)
+			}
+			if _, err := Parse([]byte(test.input)); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("Parse error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestNestedDestinationMapKeyTypeReturnsDecodeError(t *testing.T) {
+	doc, err := Parse([]byte("const config = { nested: { value: 1 } };"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var target struct {
+		Nested map[int]any `tlps:"nested"`
+	}
+	err = doc.DecodeNamed("config", &target)
+	if err == nil || !strings.Contains(err.Error(), "map key type must be string") {
+		t.Fatalf("DecodeNamed error = %v, want positional map-key error", err)
+	}
+	if !strings.HasPrefix(err.Error(), "tlps: 1:") {
+		t.Fatalf("DecodeNamed error = %v, want source position", err)
+	}
+}
+
+func TestIdentifierLimits(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		input string
+	}{
+		{name: "const", input: `const verylong = 1;`},
+		{name: "struct", input: `struct VeryLong { value = 1 }`},
+		{name: "field", input: `struct Item { verylong = 1 }`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			limits := DefaultLimits()
+			limits.MaxStringBytes = 4
+			_, err := ParseWithLimits([]byte(test.input), limits)
+			if err == nil || !strings.Contains(err.Error(), "length exceeds configured limit") {
+				t.Fatalf("ParseWithLimits error = %v, want identifier limit", err)
+			}
+			if !strings.HasPrefix(err.Error(), "tlps: 1:") {
+				t.Fatalf("ParseWithLimits error = %v, want position", err)
+			}
+		})
+	}
+}
+
+func TestParseFileWithLimitsExactAndOverLimit(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.tlps")
+	data := []byte(`const value = 1;`)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	limits := DefaultLimits()
+	limits.MaxInputBytes = int64(len(data))
+	if _, err := ParseFileWithLimits(path, limits); err != nil {
+		t.Fatalf("exact-limit file failed: %v", err)
+	}
+	limits.MaxInputBytes--
+	if _, err := ParseFileWithLimits(path, limits); err == nil {
+		t.Fatal("over-limit file should fail")
+	}
+	if _, err := ParseFileWithLimits(filepath.Join(dir, "missing.tlps"), DefaultLimits()); err == nil || !strings.HasPrefix(err.Error(), "tlps:") {
+		t.Fatalf("missing file error = %v, want tlps prefix", err)
+	}
+}
+
+// Marshal safety, numeric fidelity, and structural embedding.
+func TestMarshalSafetyContract(t *testing.T) {
+	if _, err := Marshal(map[string]any{"bad-name": 1}); err == nil {
+		t.Fatal("invalid top-level const name should be rejected")
+	}
+	data, err := Marshal(map[string]any{
+		"config": map[string]any{"lib-a": "ok", "default": "reserved"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := string(data)
+	if !strings.Contains(output, `"lib-a": "ok"`) || !strings.Contains(output, `"default": "reserved"`) {
+		t.Fatalf("invalid nested keys were not quoted:\n%s", output)
+	}
+	if _, err := Parse(data); err != nil {
+		t.Fatalf("safe marshal output is not parseable: %v", err)
+	}
+	if _, err := Marshal(map[string]any{"value": Number("1e+")}); err == nil {
+		t.Fatal("invalid public Number should be rejected")
+	}
+	if _, err := Marshal(map[string]any{"value": math.NaN()}); err == nil {
+		t.Fatal("NaN should be rejected")
+	}
+	if _, err := Marshal(map[string]any{"value": map[int]string{1: "no"}}); err == nil {
+		t.Fatal("non-string nested map keys should be rejected")
+	}
+	value := float32(1.234567)
+	data, err = Marshal(map[string]any{"value": value})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "const value = " + strconv.FormatFloat(float64(value), 'f', -1, 32) + ";\n"
+	if string(data) != want {
+		t.Fatalf("float32 output = %q, want %q", data, want)
+	}
+}
+
+func TestNumberConversionAcceptsValidSeparators(t *testing.T) {
+	value, err := Number("1_0e1").Int64()
+	if err != nil || value != 100 {
+		t.Fatalf("Number.Int64() = %d, %v, want 100", value, err)
+	}
+}
+
+func TestNumberFieldRoundTripsThroughMarshal(t *testing.T) {
+	type config struct {
+		Value Number `tlps:"value"`
+	}
+	want := config{Value: Number("1_000")}
+	data, err := Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got config
+	if err := Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("decoded config = %#v, want %#v", got, want)
+	}
+	if err := Unmarshal([]byte(`const value = "not a number";`), &got); err == nil {
+		t.Fatal("string literal should not decode into Number")
+	}
+}
+
+func TestMarshalRejectsGeneratedNameCollisions(t *testing.T) {
+	type config struct {
+		URL string
+		Url string
+	}
+	if _, err := Marshal(config{}); err == nil {
+		t.Fatal("duplicate generated top-level names should be rejected")
+	}
+
+	type nested struct {
+		URL string
+		Url string
+	}
+	if _, err := Marshal(map[string]any{"config": nested{}}); err == nil {
+		t.Fatal("duplicate generated nested keys should be rejected")
+	}
+}
+
+func TestAnonymousFieldsAreStructural(t *testing.T) {
+	type Base struct {
+		Host string `tlps:"host"`
+	}
+	type Config struct {
+		Base
+		Port int `tlps:"port"`
+	}
+
+	var got struct {
+		Config Config `tlps:"config"`
+	}
+	if err := Unmarshal([]byte(`const config = { base: { host: "localhost" }, port: 8080 };`), &got); err != nil {
+		t.Fatalf("nested anonymous field decode failed: %v", err)
+	}
+	if got.Config.Host != "localhost" || got.Config.Port != 8080 {
+		t.Fatalf("decoded config = %#v", got.Config)
+	}
+
+	var flattened struct {
+		Config Config `tlps:"config"`
+	}
+	if err := Unmarshal([]byte(`const config = { host: "localhost", port: 8080 };`), &flattened); err == nil {
+		t.Fatal("flattened anonymous field input should be rejected")
+	}
+}
+
+func TestAnonymousFieldTagsAndPointersAreStructural(t *testing.T) {
+	type Base struct {
+		Host string `tlps:"host"`
+	}
+	type Config struct {
+		*Base `tlps:"baseConfig"`
+		Port  int `tlps:"port"`
+	}
+
+	var got struct {
+		Config Config `tlps:"config"`
+	}
+	if err := Unmarshal([]byte(`const config = { baseConfig: { host: "localhost" }, port: 8080 };`), &got); err != nil {
+		t.Fatalf("tagged anonymous pointer decode failed: %v", err)
+	}
+	if got.Config.Base == nil || got.Config.Base.Host != "localhost" || got.Config.Port != 8080 {
+		t.Fatalf("decoded tagged config = %#v", got.Config)
+	}
+}
+
+func TestMarshalAnonymousFieldsAreStructural(t *testing.T) {
+	type Base struct {
+		Host string `tlps:"host"`
+	}
+	type Config struct {
+		Base
+		Port int `tlps:"port"`
+	}
+
+	value := Config{Base: Base{Host: "localhost"}, Port: 8080}
+	data, err := Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := string(data)
+	if !strings.Contains(output, "const base = {") || !strings.Contains(output, `host: "localhost"`) || !strings.Contains(output, "const port = 8080;") {
+		t.Fatalf("top-level anonymous field shape is wrong:\n%s", output)
+	}
+
+	nested := struct {
+		Config Config `tlps:"config"`
+	}{Config: value}
+	data, err = Marshal(nested)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output = string(data)
+	if !strings.Contains(output, "const config = {") || !strings.Contains(output, "base: {") || !strings.Contains(output, "port: 8080") {
+		t.Fatalf("nested anonymous field shape is wrong:\n%s", output)
+	}
+}
+
+func TestMarshalRejectsCyclesButAllowsSharedValues(t *testing.T) {
+	type Node struct {
+		Next *Node `tlps:"next"`
+	}
+	node := &Node{}
+	node.Next = node
+	if _, err := Marshal(struct {
+		Node *Node `tlps:"node"`
+	}{Node: node}); err == nil || err.Error() != "tlps: cannot marshal cyclic value" {
+		t.Fatalf("pointer cycle error = %v", err)
+	}
+
+	mapCycle := make(map[string]any)
+	mapCycle["self"] = mapCycle
+	if _, err := Marshal(mapCycle); err == nil || err.Error() != "tlps: cannot marshal cyclic value" {
+		t.Fatalf("map cycle error = %v", err)
+	}
+
+	sliceCycle := make([]any, 1)
+	sliceCycle[0] = sliceCycle
+	if _, err := Marshal(struct {
+		Values []any `tlps:"values"`
+	}{Values: sliceCycle}); err == nil || err.Error() != "tlps: cannot marshal cyclic value" {
+		t.Fatalf("slice/interface cycle error = %v", err)
+	}
+
+	type Shared struct {
+		Value string `tlps:"value"`
+	}
+	shared := &Shared{Value: "same"}
+	sharedRoot := struct {
+		First  *Shared `tlps:"first"`
+		Second *Shared `tlps:"second"`
+	}{First: shared, Second: shared}
+	if _, err := Marshal(sharedRoot); err != nil {
+		t.Fatalf("shared pointer value should be allowed: %v", err)
+	}
+
+	if _, err := Marshal(map[string]any{
+		"first":  map[string]any{"value": "same"},
+		"second": map[string]any{"value": "same"},
+	}); err != nil {
+		t.Fatalf("repeated acyclic map values should be allowed: %v", err)
+	}
+
+	sharedSlice := []any{"same"}
+	if _, err := Marshal(struct {
+		First  []any `tlps:"first"`
+		Second []any `tlps:"second"`
+	}{First: sharedSlice, Second: sharedSlice}); err != nil {
+		t.Fatalf("repeated acyclic slice values should be allowed: %v", err)
+	}
+}
+
+// Test helpers.
+//
+// assertUnmarshalOK runs Unmarshal and fails the test on any error. It is
+// used when the relevant assertion concerns the resulting Go value.
+func assertUnmarshalOK(t *testing.T, input string, v any) {
+	t.Helper()
+	if err := Unmarshal([]byte(input), v); err != nil {
+		t.Fatalf("Unmarshal(%q) returned unexpected error: %v", trim(input), err)
+	}
+}
+
+// assertUnmarshalError runs Unmarshal and fails the test if it succeeds.
+// When sentinel is non-nil, the test also fails if the returned error
+// doesn't match (via errors.Is).
+func assertUnmarshalError(t *testing.T, input string, v any, sentinel error) error {
+	t.Helper()
+	err := Unmarshal([]byte(input), v)
+	if err == nil {
+		t.Fatalf("Unmarshal(%q) returned nil error, want one (sentinel=%v)", trim(input), sentinel)
+	}
+	if sentinel != nil && !errors.Is(err, sentinel) {
+		t.Fatalf("Unmarshal(%q) error = %v, want errors.Is(_, %v) == true", trim(input), err, sentinel)
+	}
+	return err
+}
+
+// assertPositionalError asserts that an error from Unmarshal includes the
+// standard "tlps:" prefix with a line:column position.
+func assertPositionalError(t *testing.T, err error, mustContain ...string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("expected positional error, got nil")
+	}
+	msg := err.Error()
+	if !strings.HasPrefix(msg, "tlps:") {
+		t.Errorf("error should start with 'tlps:', got: %s", msg)
+	}
+	if strings.Count(msg, ":") < 2 {
+		t.Errorf("error should include line:col, got: %s", msg)
+	}
+	for _, sub := range mustContain {
+		if !strings.Contains(msg, sub) {
+			t.Errorf("error should contain %q, got: %s", sub, msg)
+		}
+	}
+}
+
+func trim(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return strings.TrimSpace(s[:i]) + "..."
+	}
+	return strings.TrimSpace(s)
 }

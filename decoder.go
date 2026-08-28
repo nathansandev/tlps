@@ -3,9 +3,7 @@ package tlps
 import (
 	"bytes"
 	"fmt"
-	"math"
 	"reflect"
-	"strconv"
 	"strings"
 
 	"github.com/nathansandev/tlps/lexer"
@@ -16,8 +14,10 @@ const maxFieldMapCacheSize = 128
 
 // structDefinition holds the schema of a user-defined struct.
 type structDefinition struct {
-	name     string         // Struct name (e.g., "Weapon")
-	defaults map[string]any // Default values per field
+	name     string                      // Struct name (e.g., "Weapon")
+	defaults map[string]*positionedValue // Default values per field
+	fieldPos map[string]token.Position
+	fields   []string // Fields in declaration order.
 }
 
 // structRegistry tracks all struct definitions declared in a single tlps file.
@@ -51,25 +51,109 @@ func (d *structDefinition) hasField(name string) bool {
 	return ok
 }
 
-// cloneValue returns a deep copy of the value for complex types ([]any and
-// map[string]any) so that distinct struct instantiations don't share
-// mutable backing storage. Scalars and nil are returned as-is.
-func cloneValue(v any) any {
-	switch val := v.(type) {
-	case []any:
-		out := make([]any, len(val))
-		for i, elem := range val {
-			out[i] = cloneValue(elem)
+type valueKind uint8
+
+const (
+	valueNull valueKind = iota
+	valueString
+	valueNumber
+	valueBool
+	valueArray
+	valueObject
+)
+
+// positionedValue is the immutable parse tree retained by Document. Compound
+// values can be shared by references, while every node and object key retains
+// its source position for later typed-decoding diagnostics.
+type positionedValue struct {
+	kind       valueKind
+	pos        token.Position
+	stringVal  string
+	numberVal  Number
+	boolVal    bool
+	array      []*positionedValue
+	object     map[string]*positionedValue
+	keyPos     map[string]token.Position
+	objectKeys []string
+}
+
+type traversalError struct {
+	pos token.Position
+	msg string
+}
+
+func (e *traversalError) Error() string { return e.msg }
+
+type traversalBudget struct {
+	nodes    int
+	depth    int
+	limit    int
+	maxDepth int
+}
+
+func newTraversalBudget(limits Limits) *traversalBudget {
+	return &traversalBudget{limit: limits.MaxValueNodes, maxDepth: limits.MaxDepth}
+}
+
+func (b *traversalBudget) enter(pos token.Position, phase string) error {
+	b.nodes++
+	if b.nodes > b.limit {
+		return &traversalError{pos: pos, msg: "value node limit exceeded during " + phase}
+	}
+	b.depth++
+	if b.depth > b.maxDepth {
+		b.depth--
+		return &traversalError{pos: pos, msg: "maximum value depth exceeded during " + phase}
+	}
+	return nil
+}
+
+func (b *traversalBudget) leave() { b.depth-- }
+
+type materializer struct {
+	budget *traversalBudget
+}
+
+func (m *materializer) clone(v *positionedValue) (any, error) {
+	if v == nil {
+		return nil, nil
+	}
+	if err := m.budget.enter(v.pos, "materialization"); err != nil {
+		return nil, err
+	}
+	defer m.budget.leave()
+	switch v.kind {
+	case valueNull:
+		return nil, nil
+	case valueString:
+		return v.stringVal, nil
+	case valueNumber:
+		return v.numberVal, nil
+	case valueBool:
+		return v.boolVal, nil
+	case valueArray:
+		out := make([]any, len(v.array))
+		for i, child := range v.array {
+			value, err := m.clone(child)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = value
 		}
-		return out
-	case map[string]any:
-		out := make(map[string]any, len(val))
-		for k, elem := range val {
-			out[k] = cloneValue(elem)
+		return out, nil
+	case valueObject:
+		out := make(map[string]any, len(v.object))
+		for _, key := range v.objectKeys {
+			child := v.object[key]
+			value, err := m.clone(child)
+			if err != nil {
+				return nil, err
+			}
+			out[key] = value
 		}
-		return out
+		return out, nil
 	default:
-		return v
+		return nil, fmt.Errorf("tlps: unsupported internal value kind %d", v.kind)
 	}
 }
 
@@ -97,30 +181,43 @@ func (e *decodeError) Unwrap() error {
 
 // decoder performs single-pass decoding: tokenize → validate → populate Go value.
 type decoder struct {
-	l            *lexer.Lexer
-	curToken     token.Token
-	peekToken    token.Token
-	errors       []decodeError
-	declared     map[string]bool
-	parsedConsts map[string]any // Temp storage until we know which const is returned
-	returnTarget string         // Which const to return (from "return <name>")
-	input        string         // Original input for error context
-	fieldMapCache map[reflect.Type]map[string]int // Cache for struct field maps
-	structDefs   *structRegistry                   // User-defined struct schemas
+	l              *lexer.Lexer
+	curToken       token.Token
+	peekToken      token.Token
+	errors         []decodeError
+	declared       map[string]bool
+	parsedConsts   map[string]*positionedValue     // Parsed top-level constants.
+	constNames     []string                        // Top-level constants in source order.
+	constPositions map[string]token.Position       // Positions of top-level names.
+	defaultName    string                          // Optional convenience selector.
+	input          string                          // Original input for error context
+	fieldMapCache  map[reflect.Type]map[string]int // Cache for struct field maps
+	structDefs     *structRegistry                 // User-defined struct schemas
+	limits         Limits
+	declarations   int
+	valueNodes     int
+	depth          int
+	budget         *traversalBudget
+	materializer   *materializer
 }
 
 // newDecoder creates a single-pass decoder for the given input.
 func newDecoder(input string) *decoder {
 	l := lexer.New(input)
 	d := &decoder{
-		l:            l,
-		errors:       nil,
-		declared:     make(map[string]bool),
-		parsedConsts: make(map[string]any),
-		input:        input,
-		fieldMapCache: make(map[reflect.Type]map[string]int),
-		structDefs:   newStructRegistry(),
+		l:              l,
+		errors:         nil,
+		declared:       make(map[string]bool),
+		parsedConsts:   make(map[string]*positionedValue),
+		constNames:     make([]string, 0),
+		constPositions: make(map[string]token.Position),
+		input:          input,
+		fieldMapCache:  make(map[reflect.Type]map[string]int),
+		structDefs:     newStructRegistry(),
+		limits:         DefaultLimits(),
 	}
+	d.budget = newTraversalBudget(d.limits)
+	d.materializer = &materializer{budget: d.budget}
 	d.nextToken()
 	d.nextToken()
 	return d
@@ -187,6 +284,10 @@ func (d *decoder) expectPeek(t token.TokenType) bool {
 		d.nextToken()
 		return true
 	}
+	if isLexerError(d.peekToken) {
+		d.errors = append(d.errors, *d.newDecodeError(d.peekToken.Position, "%s", d.peekToken.Literal))
+		return false
+	}
 	d.errors = append(d.errors, *d.newDecodeError(
 		d.peekToken.Position,
 		"expected %s, got %s",
@@ -196,149 +297,23 @@ func (d *decoder) expectPeek(t token.TokenType) bool {
 	return false
 }
 
-// decode runs the single-pass decode into the target reflect.Value.
-func (d *decoder) decode(rv reflect.Value) error {
-	rv = rv.Elem()
-
-	if rv.Kind() == reflect.Struct {
-		return d.decodeStruct(rv)
-	}
-	if rv.Kind() == reflect.Map {
-		return d.decodeMap(rv)
-	}
-
-	return d.newDecodeError(
-		d.curToken.Position,
-		"can only decode to struct or map, got %s",
-		rv.Kind(),
-	)
+func isLexerError(tok token.Token) bool {
+	return tok.Type == token.ILLEGAL && strings.HasPrefix(tok.Literal, "unterminated ")
 }
 
-// decodeStruct decodes const declarations directly into struct fields.
-func (d *decoder) decodeStruct(rv reflect.Value) error {
-	// Single pass: structs and consts are processed in source order.
-	// Structs must be defined before they are instantiated.
-	for d.curToken.Type != token.EOF {
-		switch d.curToken.Type {
-		case token.CONST:
-			if err := d.parseConstToMap(); err != nil {
-				return err
-			}
-		case token.STRUCT:
-			if err := d.parseStructDefinition(); err != nil {
-				return err
-			}
-		case token.RETURN:
-			if err := d.parseReturn(); err != nil {
-				return err
-			}
-		default:
-			d.addError("expected const declaration, struct definition, or return statement, got %s", d.curToken.Type)
-			return d.allErrors()
-		}
-
-		if d.peekIs(token.SEMICOLON) {
-			d.nextToken()
-		}
-		d.nextToken()
+// parseValue parses a literal value into the immutable positioned tree.
+func (d *decoder) parseValue() (*positionedValue, error) {
+	d.valueNodes++
+	if d.valueNodes > d.limits.MaxValueNodes {
+		return nil, d.newDecodeError(d.curToken.Position, "value node limit exceeded")
 	}
-
-	if len(d.errors) > 0 {
-		return d.allErrors()
+	d.depth++
+	if d.depth > d.limits.MaxDepth {
+		d.depth--
+		return nil, d.newDecodeError(d.curToken.Position, "maximum value depth exceeded")
 	}
+	defer func() { d.depth-- }()
 
-	// Phase 2: Apply the return value (if any) to the struct
-	if d.returnTarget != "" {
-		return d.applyReturnValueToStruct(rv)
-	}
-
-	// No return statement: populate struct from all const values
-	for name, value := range d.parsedConsts {
-		if field, ok := d.resolveField(rv, name); ok {
-			if err := d.setGoValue(value, field); err != nil {
-				return err
-			}
-		}
-	}
-
-	return nil
-}
-
-// decodeMap decodes const declarations directly into a map.
-func (d *decoder) decodeMap(rv reflect.Value) error {
-	if rv.IsNil() {
-		rv.Set(reflect.MakeMap(rv.Type()))
-	}
-
-	keyType := rv.Type().Key()
-	elemType := rv.Type().Elem()
-
-	if keyType.Kind() != reflect.String {
-		return d.newDecodeError(d.curToken.Position, "map key type must be string")
-	}
-
-	// Single pass: structs and consts are processed in source order.
-	for d.curToken.Type != token.EOF {
-		switch d.curToken.Type {
-		case token.CONST:
-			if err := d.parseConstToMap(); err != nil {
-				return err
-			}
-		case token.STRUCT:
-			if err := d.parseStructDefinition(); err != nil {
-				return err
-			}
-		case token.RETURN:
-			if err := d.parseReturn(); err != nil {
-				return err
-			}
-		default:
-			d.addError("expected const declaration, struct definition, or return statement, got %s", d.curToken.Type)
-			return d.allErrors()
-		}
-
-		if d.peekIs(token.SEMICOLON) {
-			d.nextToken()
-		}
-		d.nextToken()
-	}
-
-	if len(d.errors) > 0 {
-		return d.allErrors()
-	}
-
-	// Phase 2: Apply the return value (if any) to the map
-	if d.returnTarget != "" {
-		return d.applyReturnValueToMap(rv, elemType)
-	}
-
-	// No return statement: populate map from all const values
-	for name, value := range d.parsedConsts {
-		mapKey := reflect.ValueOf(name)
-		if elemType.Kind() == reflect.Interface {
-			rv.SetMapIndex(mapKey, reflect.ValueOf(value))
-		} else {
-			mapVal := reflect.New(elemType).Elem()
-			if err := d.setGoValue(value, mapVal); err != nil {
-				return err
-			}
-			rv.SetMapIndex(mapKey, mapVal)
-		}
-	}
-
-	return nil
-}
-
-func (d *decoder) addError(format string, args ...any) {
-	d.errors = append(d.errors, *d.newDecodeError(
-		d.curToken.Position,
-		format,
-		args...,
-	))
-}
-
-// parseValue parses a literal value and returns it as a native Go value.
-func (d *decoder) parseValue() (any, error) {
 	// Detect struct instantiation first: StructName{...}
 	// This must be checked before map parsing so the schema is enforced.
 	if structName := d.detectStructInstantiation(); structName != "" {
@@ -347,26 +322,27 @@ func (d *decoder) parseValue() (any, error) {
 
 	switch d.curToken.Type {
 	case token.STRING:
-		return d.curToken.Literal, nil
-	case token.NUMBER:
-		v, err := strconv.ParseFloat(d.curToken.Literal, 64)
-		if err != nil {
-			return nil, d.newDecodeError(
-				d.curToken.Position,
-				"could not parse %q as number",
-				d.curToken.Literal,
-			)
+		if len([]byte(d.curToken.Literal)) > d.limits.MaxStringBytes {
+			return nil, d.newDecodeError(d.curToken.Position, "string length exceeds configured limit")
 		}
-		return v, nil
+		return &positionedValue{kind: valueString, pos: d.curToken.Position, stringVal: d.curToken.Literal}, nil
+	case token.NUMBER:
+		if !validNumberLexeme(d.curToken.Literal) {
+			return nil, d.newDecodeError(d.curToken.Position, "invalid number literal %q", d.curToken.Literal)
+		}
+		return &positionedValue{kind: valueNumber, pos: d.curToken.Position, numberVal: Number(d.curToken.Literal)}, nil
 	case token.BOOLEAN:
-		return d.curToken.Literal == "true", nil
+		return &positionedValue{kind: valueBool, pos: d.curToken.Position, boolVal: d.curToken.Literal == "true"}, nil
 	case token.NULL:
-		return nil, nil
+		return &positionedValue{kind: valueNull, pos: d.curToken.Position}, nil
 	case token.LBRACK:
 		return d.parseArrayValue()
 	case token.LBRACE:
 		return d.parseObjectValue()
 	case token.IDENT:
+		if value, ok := d.parsedConsts[d.curToken.Literal]; ok {
+			return value, nil
+		}
 		// If an IDENT is followed by '{' the user likely tried to
 		// instantiate an unknown struct. Surface a clearer error.
 		if d.peekIs(token.LBRACE) {
@@ -393,9 +369,9 @@ func (d *decoder) parseValue() (any, error) {
 	}
 }
 
-// parseArrayValue parses an array literal into []any.
-func (d *decoder) parseArrayValue() ([]any, error) {
-	arr := make([]any, 0, 4)
+// parseArrayValue parses an array literal into positioned nodes.
+func (d *decoder) parseArrayValue() (*positionedValue, error) {
+	arr := &positionedValue{kind: valueArray, pos: d.curToken.Position, array: make([]*positionedValue, 0, 4)}
 	d.nextToken()
 
 	if d.curToken.Type == token.RBRACK {
@@ -406,7 +382,10 @@ func (d *decoder) parseArrayValue() ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	arr = append(arr, val)
+	arr.array = append(arr.array, val)
+	if len(arr.array) > d.limits.MaxArrayEntries {
+		return nil, d.newDecodeError(d.curToken.Position, "array entry limit exceeded")
+	}
 
 	for d.peekIs(token.COMMA) {
 		d.nextToken()
@@ -418,7 +397,10 @@ func (d *decoder) parseArrayValue() ([]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		arr = append(arr, val)
+		arr.array = append(arr.array, val)
+		if len(arr.array) > d.limits.MaxArrayEntries {
+			return nil, d.newDecodeError(d.curToken.Position, "array entry limit exceeded")
+		}
 	}
 
 	if !d.expectPeek(token.RBRACK) {
@@ -428,9 +410,15 @@ func (d *decoder) parseArrayValue() ([]any, error) {
 	return arr, nil
 }
 
-// parseObjectValue parses a map literal into map[string]any.
-func (d *decoder) parseObjectValue() (map[string]any, error) {
-	m := make(map[string]any, 4)
+// parseObjectValue parses an object literal into positioned nodes.
+func (d *decoder) parseObjectValue() (*positionedValue, error) {
+	m := &positionedValue{
+		kind:       valueObject,
+		pos:        d.curToken.Position,
+		object:     make(map[string]*positionedValue, 4),
+		keyPos:     make(map[string]token.Position, 4),
+		objectKeys: make([]string, 0, 4),
+	}
 	d.nextToken()
 
 	if d.curToken.Type == token.RBRACE {
@@ -441,7 +429,10 @@ func (d *decoder) parseObjectValue() (map[string]any, error) {
 		if d.curToken.Type == token.RBRACE {
 			break
 		}
-		if d.curToken.Type != token.IDENT && d.curToken.Type != token.STRING {
+		if d.curToken.Type != token.IDENT && d.curToken.Type != token.STRING && d.curToken.Type != token.DEFAULT {
+			if isLexerError(d.curToken) {
+				return nil, d.newDecodeError(d.curToken.Position, "%s", d.curToken.Literal)
+			}
 			return nil, d.newDecodeError(
 				d.curToken.Position,
 				"expected map key, got %s",
@@ -449,6 +440,10 @@ func (d *decoder) parseObjectValue() (map[string]any, error) {
 			)
 		}
 		key := d.curToken.Literal
+		keyPos := d.curToken.Position
+		if len([]byte(key)) > d.limits.MaxStringBytes {
+			return nil, d.newDecodeError(keyPos, "object key length exceeds configured limit")
+		}
 
 		if !d.expectPeek(token.COLON) {
 			return nil, d.allErrors()
@@ -459,7 +454,15 @@ func (d *decoder) parseObjectValue() (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		m[key] = val
+		if _, exists := m.object[key]; exists {
+			return nil, d.newTaggedError(keyPos, ErrDuplicateKey, "duplicate object key '%s'", key)
+		}
+		m.object[key] = val
+		m.keyPos[key] = keyPos
+		m.objectKeys = append(m.objectKeys, key)
+		if len(m.object) > d.limits.MaxMapEntries {
+			return nil, d.newDecodeError(d.curToken.Position, "object entry limit exceeded")
+		}
 
 		if d.peekIs(token.RBRACE) {
 			d.nextToken()
@@ -474,10 +477,8 @@ func (d *decoder) parseObjectValue() (map[string]any, error) {
 	return m, nil
 }
 
-
-
 // setNull sets a null value to the target field.
-func (d *decoder) setNull(rv reflect.Value) error {
+func (d *decoder) setNull(pos token.Position, rv reflect.Value) error {
 	// For pointers, set to nil
 	if rv.Kind() == reflect.Pointer {
 		rv.Set(reflect.Zero(rv.Type()))
@@ -492,59 +493,11 @@ func (d *decoder) setNull(rv reflect.Value) error {
 
 	// For other types, null is not allowed
 	return d.newDecodeError(
-		d.curToken.Position,
+		pos,
 		"null cannot be assigned to %s (use pointer type like *%s for nullable fields)",
 		rv.Type(), rv.Type(),
 	)
 }
-
-
-
-
-
-// setFloatField assigns a float64 value to a reflect.Value with strict type checking.
-// Only float64 and float32 are accepted to match TulipScript's number type.
-// The pos parameter is used for error reporting; use zero Position for stored values (no context).
-func (d *decoder) setFloatField(fval float64, lit string, rv reflect.Value, pos token.Position) error {
-	switch rv.Kind() {
-	case reflect.Float64:
-		rv.SetFloat(fval)
-		return nil
-
-	case reflect.Float32:
-		rv.SetFloat(fval)
-		return nil
-
-	default:
-		// For stored values (pos is zero), don't include context
-		if pos.Line == 0 && pos.Column == 0 {
-			return &decodeError{
-				pos:     pos,
-				msg:     fmt.Sprintf("TulipScript 'number' type (float64) cannot be assigned to %s; use float64 instead", rv.Type()),
-				context: "",
-			}
-		}
-		return d.newDecodeError(
-			pos,
-			"TulipScript 'number' type (float64) cannot be assigned to %s; use float64 instead",
-			rv.Type(),
-		)
-	}
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 // decodeErrors represents multiple decode errors.
 type decodeErrors []decodeError
@@ -589,62 +542,35 @@ func fieldTagName(field reflect.StructField) string {
 	return field.Tag.Get("tlps")
 }
 
-// resolveField returns the reflect.Value for a named field in a struct.
+// resolveField returns the reflect.Value for a direct named field in a
+// struct. Anonymous fields are structural fields in TLPS, so they are
+// resolved by their own tag or generated name rather than by promotion.
 func (d *decoder) resolveField(rv reflect.Value, name string) (reflect.Value, bool) {
 	rt := rv.Type()
-	return d.resolveFieldWalk(rt, rv, name)
-}
-
-// resolveFieldWalk recursively walks struct fields to find a matching field.
-func (d *decoder) resolveFieldWalk(rt reflect.Type, rv reflect.Value, name string) (reflect.Value, bool) {
 	for i := 0; i < rt.NumField(); i++ {
 		field := rt.Field(i)
-
-		if field.Anonymous && field.IsExported() {
-			ft := field.Type
-			if ft.Kind() == reflect.Pointer {
-				ft = ft.Elem()
-			}
-			if ft.Kind() == reflect.Struct {
-				embeddedVal := rv.Field(i)
-				if embeddedVal.Kind() == reflect.Pointer {
-					if embeddedVal.IsNil() {
-						embeddedVal.Set(reflect.New(embeddedVal.Type().Elem()))
-					}
-					embeddedVal = embeddedVal.Elem()
-				}
-				if f, ok := d.resolveFieldWalk(ft, embeddedVal, name); ok {
-					return f, true
-				}
-			}
-		}
-
 		if !field.IsExported() {
 			continue
 		}
-
-		if tag := fieldTagName(field); tag == name {
-			f := rv.Field(i)
-			if f.CanSet() {
-				return f, true
-			}
-		}
-
-		if field.Name == name {
-			f := rv.Field(i)
-			if f.CanSet() {
-				return f, true
-			}
-		}
-
-		if strings.ToLower(field.Name) == name {
+		if tag := fieldTagName(field); tag != "" && tag == name {
 			f := rv.Field(i)
 			if f.CanSet() {
 				return f, true
 			}
 		}
 	}
-
+	for i := 0; i < rt.NumField(); i++ {
+		field := rt.Field(i)
+		if !field.IsExported() || fieldTagName(field) != "" {
+			continue
+		}
+		if field.Name == name || lowerCamelCase(field.Name) == name {
+			f := rv.Field(i)
+			if f.CanSet() {
+				return f, true
+			}
+		}
+	}
 	return reflect.Value{}, false
 }
 
@@ -655,7 +581,7 @@ func (d *decoder) buildFieldMapFromType(rt reflect.Type) map[string]int {
 	}
 
 	m := make(map[string]int, rt.NumField())
-	d.buildFieldMapRecursive(rt, m)
+	buildDirectFieldMap(rt, m)
 
 	// Prevent unbounded cache growth in long-running processes
 	if len(d.fieldMapCache) < maxFieldMapCacheSize {
@@ -665,36 +591,13 @@ func (d *decoder) buildFieldMapFromType(rt reflect.Type) map[string]int {
 	return m
 }
 
-// buildFieldMap builds a field map without caching.
-func buildFieldMap(rt reflect.Type) map[string]int {
-	m := make(map[string]int, rt.NumField())
-	buildFieldMapRecursiveUncached(rt, m)
-	return m
-}
-
-// buildFieldMapRecursiveUncached walks the struct type without decoder context.
-func buildFieldMapRecursiveUncached(rt reflect.Type, m map[string]int) {
+// buildDirectFieldMap maps only fields declared directly on rt. In
+// particular, it does not construct promoted-field paths for anonymous
+// fields, because TLPS represents those fields as nested objects.
+func buildDirectFieldMap(rt reflect.Type, m map[string]int) {
 	for i := 0; i < rt.NumField(); i++ {
 		field := rt.Field(i)
 		if !field.IsExported() {
-			continue
-		}
-
-		if field.Anonymous {
-			ft := field.Type
-			if ft.Kind() == reflect.Pointer {
-				ft = ft.Elem()
-			}
-			if ft.Kind() == reflect.Struct {
-				inner := buildFieldMap(ft)
-				for key := range inner {
-					if sf, ok := rt.FieldByName(ft.Field(inner[key]).Name); ok {
-						if len(sf.Index) > 0 {
-							m[key] = sf.Index[0]
-						}
-					}
-				}
-			}
 			continue
 		}
 
@@ -703,50 +606,14 @@ func buildFieldMapRecursiveUncached(rt reflect.Type, m map[string]int) {
 			continue
 		}
 
-		m[field.Name] = i
-		lower := strings.ToLower(field.Name)
-		if lower != field.Name {
-			m[lower] = i
-		}
+		addGeneratedField(m, field.Name, i)
+		addGeneratedField(m, lowerCamelCase(field.Name), i)
 	}
 }
 
-// buildFieldMapRecursive walks the struct type and maps key names to field indices.
-func (d *decoder) buildFieldMapRecursive(rt reflect.Type, m map[string]int) {
-	for i := 0; i < rt.NumField(); i++ {
-		field := rt.Field(i)
-		if !field.IsExported() {
-			continue
-		}
-
-		if field.Anonymous {
-			ft := field.Type
-			if ft.Kind() == reflect.Pointer {
-				ft = ft.Elem()
-			}
-			if ft.Kind() == reflect.Struct {
-				inner := buildFieldMap(ft)
-				for key := range inner {
-					if sf, ok := rt.FieldByName(ft.Field(inner[key]).Name); ok {
-						if len(sf.Index) > 0 {
-							m[key] = sf.Index[0]
-						}
-					}
-				}
-			}
-			continue
-		}
-
-		if tag := fieldTagName(field); tag != "" {
-			m[tag] = i
-			continue
-		}
-
-		m[field.Name] = i
-		lower := strings.ToLower(field.Name)
-		if lower != field.Name {
-			m[lower] = i
-		}
+func addGeneratedField(m map[string]int, name string, index int) {
+	if _, exists := m[name]; !exists {
+		m[name] = index
 	}
 }
 
@@ -776,8 +643,10 @@ func (d *decoder) detectStructInstantiation() string {
 
 // parseStructInstantiation parses: StructName{field = value, field = value}
 // The current token must be the struct name IDENT. On success, the returned
-// map contains the struct defaults merged with the user-provided overrides.
-func (d *decoder) parseStructInstantiation(structName string) (map[string]any, error) {
+// positioned object contains the struct defaults merged with the user-provided
+// overrides in definition order.
+func (d *decoder) parseStructInstantiation(structName string) (*positionedValue, error) {
+	instantiationPos := d.curToken.Position
 	def := d.structDefs.lookup(structName)
 	if def == nil {
 		return nil, d.newTaggedError(
@@ -795,12 +664,20 @@ func (d *decoder) parseStructInstantiation(structName string) (map[string]any, e
 	// Move into the body
 	d.nextToken()
 
-	// Start with the struct's defaults; user overrides merge on top.
-	// Defaults are deep-copied so two instantiations don't share the
-	// same backing slice/map (which would let one mutate the other).
-	result := make(map[string]any, len(def.defaults))
-	for k, v := range def.defaults {
-		result[k] = cloneValue(v)
+	// Start with the immutable struct defaults; user overrides merge on top.
+	result := &positionedValue{
+		kind:       valueObject,
+		pos:        instantiationPos,
+		object:     make(map[string]*positionedValue, len(def.defaults)),
+		keyPos:     make(map[string]token.Position, len(def.defaults)),
+		objectKeys: make([]string, 0, len(def.defaults)),
+	}
+	seenFields := make(map[string]struct{})
+	for _, k := range def.fields {
+		v := def.defaults[k]
+		result.object[k] = v
+		result.keyPos[k] = def.fieldPos[k]
+		result.objectKeys = append(result.objectKeys, k)
 	}
 
 	// Empty instantiation: StructName{}
@@ -812,6 +689,9 @@ func (d *decoder) parseStructInstantiation(structName string) (map[string]any, e
 	for {
 		// Expect field name
 		if d.curToken.Type != token.IDENT {
+			if isLexerError(d.curToken) {
+				return nil, d.newDecodeError(d.curToken.Position, "%s", d.curToken.Literal)
+			}
 			return nil, d.newDecodeError(
 				d.curToken.Position,
 				"expected field name in struct instantiation, got %s",
@@ -819,6 +699,11 @@ func (d *decoder) parseStructInstantiation(structName string) (map[string]any, e
 			)
 		}
 		fieldName := d.curToken.Literal
+		fieldPos := d.curToken.Position
+		if _, seen := seenFields[fieldName]; seen {
+			return nil, d.newTaggedError(d.curToken.Position, ErrDuplicateField, "duplicate field '%s' in struct '%s'", fieldName, structName)
+		}
+		seenFields[fieldName] = struct{}{}
 
 		// Validate the field is defined in the struct schema
 		if !def.hasField(fieldName) {
@@ -844,7 +729,11 @@ func (d *decoder) parseStructInstantiation(structName string) (map[string]any, e
 			return nil, err
 		}
 
-		result[fieldName] = value
+		if _, exists := result.object[fieldName]; !exists {
+			result.objectKeys = append(result.objectKeys, fieldName)
+		}
+		result.object[fieldName] = value
+		result.keyPos[fieldName] = fieldPos
 
 		// Expect ',' (continuation) or '}' (end)
 		if d.peekIs(token.RBRACE) {
@@ -869,15 +758,22 @@ func (d *decoder) parseStructInstantiation(structName string) (map[string]any, e
 //
 //	struct Name { field = default; field = default }
 //
-// The current token must be the STRUCT keyword (caller guarantees this via
-// the dispatch switch in decodeStruct/decodeMap). On success, the definition
-// is stored in d.structDefs.
+// The current token must be the STRUCT keyword. On success, the definition is
+// stored in d.structDefs.
 func (d *decoder) parseStructDefinition() error {
+	d.declarations++
+	if d.declarations > d.limits.MaxDeclarations {
+		return d.newDecodeError(d.curToken.Position, "declaration limit exceeded")
+	}
 	// Expect struct name (IDENT)
 	if !d.expectPeek(token.IDENT) {
 		return d.allErrors()
 	}
 	structName := d.curToken.Literal
+	structPos := d.curToken.Position
+	if len([]byte(structName)) > d.limits.MaxStringBytes {
+		return d.newDecodeError(structPos, "struct name length exceeds configured limit")
+	}
 
 	// Reject duplicate struct definitions. The decoder is single-pass:
 	// the first definition seen wins; any subsequent definition with
@@ -910,7 +806,9 @@ func (d *decoder) parseStructDefinition() error {
 
 	def := &structDefinition{
 		name:     structName,
-		defaults: make(map[string]any),
+		defaults: make(map[string]*positionedValue),
+		fieldPos: make(map[string]token.Position),
+		fields:   make([]string, 0),
 	}
 
 	// Empty struct body: { }
@@ -923,8 +821,14 @@ func (d *decoder) parseStructDefinition() error {
 
 	// Parse field definitions
 	for d.curToken.Type != token.RBRACE {
+		if len(def.defaults) >= d.limits.MaxStructFields {
+			return d.newDecodeError(d.curToken.Position, "struct field limit exceeded")
+		}
 		// Expect field name
 		if d.curToken.Type != token.IDENT {
+			if isLexerError(d.curToken) {
+				return d.newDecodeError(d.curToken.Position, "%s", d.curToken.Literal)
+			}
 			return d.newDecodeError(
 				d.curToken.Position,
 				"expected field name in struct definition, got %s",
@@ -932,6 +836,10 @@ func (d *decoder) parseStructDefinition() error {
 			)
 		}
 		fieldName := d.curToken.Literal
+		fieldPos := d.curToken.Position
+		if len([]byte(fieldName)) > d.limits.MaxStringBytes {
+			return d.newDecodeError(fieldPos, "struct field name length exceeds configured limit")
+		}
 
 		// Check for duplicate field name
 		if def.hasField(fieldName) {
@@ -958,6 +866,8 @@ func (d *decoder) parseStructDefinition() error {
 		}
 
 		def.defaults[fieldName] = defaultValue
+		def.fieldPos[fieldName] = fieldPos
+		def.fields = append(def.fields, fieldName)
 
 		// Expect ';' (continuation) or '}' (end of definition)
 		if d.peekIs(token.SEMICOLON) {
@@ -984,10 +894,18 @@ func (d *decoder) parseStructDefinition() error {
 
 // parseConstToMap parses a const declaration and stores it in parsedConsts map.
 func (d *decoder) parseConstToMap() error {
+	d.declarations++
+	if d.declarations > d.limits.MaxDeclarations {
+		return d.newDecodeError(d.curToken.Position, "declaration limit exceeded")
+	}
 	if !d.expectPeek(token.IDENT) {
 		return d.allErrors()
 	}
 	name := d.curToken.Literal
+	namePos := d.curToken.Position
+	if len([]byte(name)) > d.limits.MaxStringBytes {
+		return d.newDecodeError(namePos, "const name length exceeds configured limit")
+	}
 
 	// If a struct with this name was declared earlier, surface a
 	// name-conflict error rather than the generic "duplicate" message.
@@ -1020,163 +938,178 @@ func (d *decoder) parseConstToMap() error {
 	}
 
 	d.parsedConsts[name] = value
+	d.constPositions[name] = namePos
+	d.constNames = append(d.constNames, name)
 	return nil
 }
 
-// parseReturn parses a return statement: return <name>
-func (d *decoder) parseReturn() error {
+// parseDefault parses the final convenience selector: default <name>.
+func (d *decoder) parseDefault() error {
+	d.declarations++
+	if d.declarations > d.limits.MaxDeclarations {
+		return d.newDecodeError(d.curToken.Position, "declaration limit exceeded")
+	}
+	if d.defaultName != "" {
+		return d.newDecodeError(d.curToken.Position, "duplicate default declaration")
+	}
 	if !d.expectPeek(token.IDENT) {
 		return d.allErrors()
 	}
 
 	targetName := d.curToken.Literal
-	d.returnTarget = targetName
+	if len([]byte(targetName)) > d.limits.MaxStringBytes {
+		return d.newDecodeError(d.curToken.Position, "default name length exceeds configured limit")
+	}
+	if _, exists := d.parsedConsts[targetName]; !exists {
+		return d.newDecodeError(d.curToken.Position, "default target '%s' must name a previous const", targetName)
+	}
+	d.defaultName = targetName
 	return nil
 }
 
-// applyReturnValueToStruct applies the returned const's value to a struct.
-func (d *decoder) applyReturnValueToStruct(rv reflect.Value) error {
-	value, exists := d.parsedConsts[d.returnTarget]
-	if !exists {
-		return d.newDecodeError(
-			d.curPos(),
-			"return target '%s' not found",
-			d.returnTarget,
-		)
-	}
-
-	mapVal, ok := value.(map[string]any)
-	if !ok {
-		return d.newDecodeError(
-			d.curPos(),
-			"return target '%s' must be a map, got %T",
-			d.returnTarget,
-			value,
-		)
-	}
-
-	for key, val := range mapVal {
-		if field, ok := d.resolveField(rv, key); ok {
-			if err := d.setGoValue(val, field); err != nil {
-				return err
+// setGoValue sets a positioned value into a reflect.Value target. Compound
+// values are materialized only when the destination is a generic interface.
+func (d *decoder) setGoValue(value *positionedValue, rv reflect.Value) error {
+	if value == nil || value.kind == valueNull {
+		if value != nil {
+			if err := d.budget.enter(value.pos, "typed decoding"); err != nil {
+				return d.positionedTraversalError(value.pos, err)
 			}
+			d.budget.leave()
 		}
+		return d.setNull(valuePosition(value), rv)
 	}
 
-	return nil
-}
-
-// applyReturnValueToMap applies the returned const's value to a map.
-func (d *decoder) applyReturnValueToMap(rv reflect.Value, elemType reflect.Type) error {
-	value, exists := d.parsedConsts[d.returnTarget]
-	if !exists {
-		return d.newDecodeError(
-			d.curPos(),
-			"return target '%s' not found",
-			d.returnTarget,
-		)
-	}
-
-	return d.setGoValue(value, rv)
-}
-
-// setGoValue sets a Go native value into a reflect.Value target.
-func (d *decoder) setGoValue(value any, rv reflect.Value) error {
-	if value == nil {
-		return d.setNull(rv)
-	}
-
-	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
-		if rv.IsNil() {
-			rv.Set(reflect.New(rv.Type().Elem()))
+	for {
+		if rv.Kind() == reflect.Pointer {
+			if rv.IsNil() {
+				rv.Set(reflect.New(rv.Type().Elem()))
+			}
+			rv = rv.Elem()
+			continue
 		}
-		rv = rv.Elem()
-
-		// After unwrapping, ensure the value is settable
-		if !rv.CanSet() {
-			return d.newDecodeError(
-				d.curPos(),
-				"cannot set value into unexported field",
-			)
+		if rv.Kind() == reflect.Interface {
+			if rv.NumMethod() == 0 {
+				materialized, err := d.materializer.clone(value)
+				if err != nil {
+					return d.positionedTraversalError(value.pos, err)
+				}
+				if materialized == nil {
+					rv.Set(reflect.Zero(rv.Type()))
+				} else {
+					rv.Set(reflect.ValueOf(materialized))
+				}
+				return nil
+			}
+			if rv.IsNil() {
+				return d.newDecodeError(value.pos, "cannot decode into nil interface %s", rv.Type())
+			}
+			rv = rv.Elem()
+			continue
 		}
+		break
 	}
+	if !rv.CanSet() {
+		return d.newDecodeError(value.pos, "cannot set value into unexported field")
+	}
+	if err := d.budget.enter(value.pos, "typed decoding"); err != nil {
+		return d.positionedTraversalError(value.pos, err)
+	}
+	defer d.budget.leave()
 
-	switch v := value.(type) {
-	case string:
-		return d.setString(rv, v)
-	case float64:
-		return d.setFloat(rv, v)
-	case bool:
-		return d.setBool(rv, v)
-	case []any:
-		return d.setSlice(rv, v)
-	case map[string]any:
-		return d.setMapValue(rv, v)
+	switch value.kind {
+	case valueString:
+		return d.setString(value.pos, rv, value.stringVal)
+	case valueNumber:
+		return d.setNumber(value.pos, rv, value.numberVal)
+	case valueBool:
+		return d.setBool(value.pos, rv, value.boolVal)
+	case valueArray:
+		return d.setSlice(value.pos, rv, value.array)
+	case valueObject:
+		return d.setMapValue(value, rv)
 	default:
-		return d.newDecodeError(
-			d.curPos(),
-			"unsupported value type: %T",
-			value,
-		)
+		return d.newDecodeError(value.pos, "unsupported value kind %d", value.kind)
 	}
 }
 
-func (d *decoder) setString(rv reflect.Value, v string) error {
+func (d *decoder) positionedTraversalError(fallback token.Position, err error) error {
+	pos := fallback
+	if traversal, ok := err.(*traversalError); ok {
+		pos = traversal.pos
+	}
+	return d.newDecodeError(pos, "%s", err)
+}
+
+func valuePosition(value *positionedValue) token.Position {
+	if value == nil {
+		return token.Position{}
+	}
+	return value.pos
+}
+
+func (d *decoder) setNumber(pos token.Position, rv reflect.Value, value Number) error {
+	if rv.Type() == reflect.TypeOf(Number("")) {
+		rv.SetString(string(value))
+		return nil
+	}
+	switch rv.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		parsed, err := value.Int64()
+		if err != nil || rv.OverflowInt(parsed) {
+			return d.newDecodeError(pos, "number %q does not fit in %s", value, rv.Type())
+		}
+		rv.SetInt(parsed)
+		return nil
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		parsed, err := value.Uint64()
+		if err != nil || rv.OverflowUint(parsed) {
+			return d.newDecodeError(pos, "number %q does not fit in %s", value, rv.Type())
+		}
+		rv.SetUint(parsed)
+		return nil
+	case reflect.Float32, reflect.Float64:
+		parsed, err := value.Float64()
+		if err != nil || rv.OverflowFloat(parsed) {
+			return d.newDecodeError(pos, "number %q does not fit in %s", value, rv.Type())
+		}
+		rv.SetFloat(parsed)
+		return nil
+	default:
+		return d.newDecodeError(pos, "number cannot be assigned to %s", rv.Type())
+	}
+}
+
+func (d *decoder) setString(pos token.Position, rv reflect.Value, v string) error {
+	if rv.Type() == reflect.TypeOf(Number("")) {
+		return d.newDecodeError(pos, "cannot set string into %s", rv.Type())
+	}
 	if rv.Kind() == reflect.String {
 		rv.SetString(v)
 		return nil
 	}
-	// For stored values, we don't have the original token position,
-	// so create an error without context
-	return &decodeError{
-		pos:     d.curPos(),
-		msg:     fmt.Sprintf("cannot set string into %s", rv.Type()),
-		context: "", // No context for stored value errors
-	}
+	return d.newDecodeError(pos, "cannot set string into %s", rv.Type())
 }
 
-func (d *decoder) setFloat(rv reflect.Value, v float64) error {
-	lit := formatFloat(v)
-	// Use zero position for stored values (no error context)
-	return d.setFloatField(v, lit, rv, token.Position{})
-}
-
-func formatFloat(v float64) string {
-	if v == math.Trunc(v) && !math.IsInf(v, 0) {
-		return strconv.FormatInt(int64(v), 10)
-	}
-	return strconv.FormatFloat(v, 'f', -1, 64)
-}
-
-func (d *decoder) setBool(rv reflect.Value, v bool) error {
+func (d *decoder) setBool(pos token.Position, rv reflect.Value, v bool) error {
 	if rv.Kind() == reflect.Bool {
 		rv.SetBool(v)
 		return nil
 	}
-	// For stored values, don't include context
-	return &decodeError{
-		pos:     d.curPos(),
-		msg:     fmt.Sprintf("cannot set boolean into %s", rv.Type()),
-		context: "",
-	}
+	return d.newDecodeError(pos, "cannot set boolean into %s", rv.Type())
 }
 
-func (d *decoder) setSlice(rv reflect.Value, v []any) error {
+func (d *decoder) setSlice(pos token.Position, rv reflect.Value, v []*positionedValue) error {
 	if rv.Kind() == reflect.Slice {
 		return d.setSliceAppend(rv, v)
 	}
 	if rv.Kind() == reflect.Array {
-		return d.setFixedArray(rv, v)
+		return d.setFixedArray(pos, rv, v)
 	}
-	// For stored values, don't include context
-	return &decodeError{
-		pos:     d.curPos(),
-		msg:     fmt.Sprintf("cannot set array into %s", rv.Type()),
-		context: "",
-	}
+	return d.newDecodeError(pos, "cannot set array into %s", rv.Type())
 }
 
-func (d *decoder) setSliceAppend(rv reflect.Value, v []any) error {
+func (d *decoder) setSliceAppend(rv reflect.Value, v []*positionedValue) error {
 	elemType := rv.Type().Elem()
 	slice := reflect.MakeSlice(reflect.SliceOf(elemType), 0, len(v))
 
@@ -1192,17 +1125,12 @@ func (d *decoder) setSliceAppend(rv reflect.Value, v []any) error {
 	return nil
 }
 
-func (d *decoder) setFixedArray(rv reflect.Value, v []any) error {
+func (d *decoder) setFixedArray(pos token.Position, rv reflect.Value, v []*positionedValue) error {
 	elemType := rv.Type().Elem()
 
 	for i, elem := range v {
 		if i >= rv.Len() {
-			// For stored values, don't include context
-			return &decodeError{
-				pos:     d.curPos(),
-				msg:     fmt.Sprintf("array length %d exceeds capacity %d", len(v), rv.Len()),
-				context: "",
-			}
+			return d.newDecodeError(pos, "array length %d exceeds capacity %d", len(v), rv.Len())
 		}
 		elemVal := reflect.New(elemType).Elem()
 		if err := d.setGoValue(elem, elemVal); err != nil {
@@ -1214,26 +1142,22 @@ func (d *decoder) setFixedArray(rv reflect.Value, v []any) error {
 	return nil
 }
 
-func (d *decoder) setMapValue(rv reflect.Value, v map[string]any) error {
+func (d *decoder) setMapValue(v *positionedValue, rv reflect.Value) error {
 	if rv.Kind() == reflect.Struct {
 		return d.mapToStruct(rv, v)
 	}
 	if rv.Kind() == reflect.Map {
 		return d.mapToMap(rv, v)
 	}
-	// For stored values, don't include context
-	return &decodeError{
-		pos:     d.curPos(),
-		msg:     fmt.Sprintf("cannot set map into %s", rv.Type()),
-		context: "",
-	}
+	return d.newDecodeError(v.pos, "cannot set map into %s", rv.Type())
 }
 
-func (d *decoder) mapToStruct(rv reflect.Value, v map[string]any) error {
+func (d *decoder) mapToStruct(rv reflect.Value, v *positionedValue) error {
 	rt := rv.Type()
 	fieldMap := d.buildFieldMapFromType(rt)
 
-	for key, val := range v {
+	for _, key := range v.objectKeys {
+		val := v.object[key]
 		if idx, ok := fieldMap[key]; ok {
 			field := rv.Field(idx)
 			if field.CanSet() {
@@ -1241,27 +1165,40 @@ func (d *decoder) mapToStruct(rv reflect.Value, v map[string]any) error {
 					return err
 				}
 			}
+		} else {
+			return d.newTaggedError(v.keyPos[key], ErrUnknownField, "field '%s' does not exist in %s", key, rt)
 		}
 	}
 
 	return nil
 }
 
-func (d *decoder) mapToMap(rv reflect.Value, v map[string]any) error {
+func (d *decoder) mapToMap(rv reflect.Value, v *positionedValue) error {
+	if rv.Type().Key().Kind() != reflect.String {
+		return d.newDecodeError(v.pos, "map key type must be string")
+	}
 	if rv.IsNil() {
 		rv.Set(reflect.MakeMap(rv.Type()))
 	}
 
 	elemType := rv.Type().Elem()
 
-	for key, val := range v {
-		mapKey := reflect.ValueOf(key)
+	for _, key := range v.objectKeys {
+		val := v.object[key]
+		mapKey := reflect.ValueOf(key).Convert(rv.Type().Key())
 
 		if elemType.Kind() == reflect.Interface {
-			if val == nil {
+			if elemType.NumMethod() != 0 {
+				return d.newDecodeError(val.pos, "cannot decode into non-empty interface %s", elemType)
+			}
+			materialized, err := d.materializer.clone(val)
+			if err != nil {
+				return d.positionedTraversalError(val.pos, err)
+			}
+			if materialized == nil {
 				rv.SetMapIndex(mapKey, reflect.Zero(elemType))
 			} else {
-				rv.SetMapIndex(mapKey, reflect.ValueOf(val))
+				rv.SetMapIndex(mapKey, reflect.ValueOf(materialized))
 			}
 		} else {
 			mapVal := reflect.New(elemType).Elem()
