@@ -1,0 +1,1 @@
+struct Config { optional: optional<string> = null }

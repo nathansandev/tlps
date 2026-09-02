@@ -1,0 +1,10 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":["values","object"],"default":null}
+declaration	/declarations/0	{"index":0,"kind":"const","name":"values","declared_type":null,"inferred_type":"array<number>","dependencies":[],"value_path":"/values/values"}
+value	/values/values	{"category":"array","type":"array<number>","length":2,"mixed":false}
+value	/values/values/0	{"category":"number","type":"number","lexeme":"-0","canonical":"0"}
+value	/values/values/1	{"category":"number","type":"number","lexeme":"1_000.50e-1","canonical":"100.05"}
+declaration	/declarations/1	{"index":1,"kind":"const","name":"object","declared_type":null,"inferred_type":"map<any>","dependencies":[],"value_path":"/values/object"}
+value	/values/object	{"category":"object","type":"map<any>","keys":["default","lib-a","plain"],"mixed":true}
+value	/values/object/default	{"category":"string","type":"string","value":"reserved"}
+value	/values/object/lib-a	{"category":"string","type":"string","value":"ok"}
+value	/values/object/plain	{"category":"number","type":"number","lexeme":"2","canonical":"2"}

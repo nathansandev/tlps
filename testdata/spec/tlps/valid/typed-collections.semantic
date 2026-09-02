@@ -1,0 +1,21 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":["ports","metadata","tuple","empty","emptyMap","nil"],"default":null}
+schema	/types/Port	{"kind":"alias","name":"Port","underlying":"uint16","identity":"alias:Port"}
+declaration	/declarations/0	{"index":0,"kind":"type","name":"Port","declared_type":"uint16","inferred_type":"Port","dependencies":[]}
+declaration	/declarations/1	{"index":1,"kind":"const","name":"ports","declared_type":"array<Port>","inferred_type":"array<Port>","dependencies":[],"value_path":"/values/ports"}
+value	/values/ports	{"category":"array","type":"array<Port>","declared_type":"array<Port>","length":2,"mixed":false}
+value	/values/ports/0	{"category":"number","type":"Port","declared_type":"Port","lexeme":"80","canonical":"80"}
+value	/values/ports/1	{"category":"number","type":"Port","declared_type":"Port","lexeme":"443","canonical":"443"}
+declaration	/declarations/2	{"index":2,"kind":"const","name":"metadata","declared_type":"map<string>","inferred_type":"map<string>","dependencies":[],"value_path":"/values/metadata"}
+value	/values/metadata	{"category":"object","type":"map<string>","declared_type":"map<string>","keys":["mode","region"],"mixed":false}
+value	/values/metadata/mode	{"category":"string","type":"string","value":"edge"}
+value	/values/metadata/region	{"category":"string","type":"string","value":"eu"}
+declaration	/declarations/3	{"index":3,"kind":"const","name":"tuple","declared_type":"tuple<string, number>","inferred_type":"tuple<string, number>","dependencies":[],"value_path":"/values/tuple"}
+value	/values/tuple	{"category":"array","type":"tuple<string, number>","declared_type":"tuple<string, number>","length":2}
+value	/values/tuple/0	{"category":"string","type":"string","value":"edge"}
+value	/values/tuple/1	{"category":"number","type":"number","lexeme":"1.5","canonical":"1.5"}
+declaration	/declarations/4	{"index":4,"kind":"const","name":"empty","declared_type":"array<string>","inferred_type":"array<string>","dependencies":[],"value_path":"/values/empty"}
+value	/values/empty	{"category":"array","type":"array<string>","declared_type":"array<string>","length":0,"mixed":false}
+declaration	/declarations/5	{"index":5,"kind":"const","name":"emptyMap","declared_type":"map<bool>","inferred_type":"map<bool>","dependencies":[],"value_path":"/values/emptyMap"}
+value	/values/emptyMap	{"category":"object","type":"map<bool>","declared_type":"map<bool>","keys":[],"mixed":false}
+declaration	/declarations/6	{"index":6,"kind":"const","name":"nil","declared_type":"null","inferred_type":"null","dependencies":[],"value_path":"/values/nil"}
+value	/values/nil	{"category":"null","type":"null","declared_type":"null"}

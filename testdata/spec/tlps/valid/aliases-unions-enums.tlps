@@ -1,0 +1,6 @@
+type Text = string;
+type Choice = string | int8;
+enum Mode: string { dev = "dev"; prod = "prod"; }
+const label: Text = "ready";
+const choice: Choice = "text";
+const mode: Mode = "dev";

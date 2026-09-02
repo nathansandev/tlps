@@ -13,12 +13,14 @@ import (
 // named child of the root. A default declaration only selects the value used
 // by DecodeDefault; it never changes the root or named values.
 type Document struct {
-	source      string
-	names       []string
-	values      map[string]*positionedValue
-	positions   map[string]token.Position
-	defaultName string
-	limits      Limits
+	source       string
+	names        []string
+	values       map[string]*positionedValue
+	positions    map[string]token.Position
+	defaultName  string
+	limits       Limits
+	declarations []*Declaration
+	schema       *Schema
 }
 
 // Parse parses a complete TLPS document.
@@ -76,6 +78,14 @@ func (d *decoder) parseDocument() (*Document, error) {
 			if err := d.parseStructDefinition(); err != nil {
 				return nil, err
 			}
+		case token.TYPE:
+			if err := d.parseTypeDeclaration(); err != nil {
+				return nil, err
+			}
+		case token.ENUM:
+			if err := d.parseEnumDeclaration(); err != nil {
+				return nil, err
+			}
 		case token.DEFAULT:
 			if err := d.parseDefault(); err != nil {
 				return nil, err
@@ -84,7 +94,7 @@ func (d *decoder) parseDocument() (*Document, error) {
 			if d.curToken.Type == token.ILLEGAL && d.curToken.Literal != "" {
 				return nil, d.newDecodeError(d.curToken.Position, "%s", d.curToken.Literal)
 			}
-			return nil, d.newDecodeError(d.curToken.Position, "expected const declaration, struct definition, or default declaration, got %s", d.curToken.Type)
+			return nil, d.newDecodeError(d.curToken.Position, "expected const, struct, type, enum, or default declaration, got %s", d.curToken.Type)
 		}
 
 		if d.peekIs(token.SEMICOLON) {
@@ -98,13 +108,96 @@ func (d *decoder) parseDocument() (*Document, error) {
 	}
 
 	return &Document{
-		source:      d.input,
-		names:       append([]string(nil), d.constNames...),
-		values:      d.parsedConsts,
-		positions:   d.constPositions,
-		defaultName: d.defaultName,
-		limits:      d.limits,
+		source:       d.input,
+		names:        append([]string(nil), d.constNames...),
+		values:       d.parsedConsts,
+		positions:    d.constPositions,
+		defaultName:  d.defaultName,
+		limits:       d.limits,
+		declarations: append([]*Declaration(nil), d.declarationRecords...),
+		schema:       &Schema{declarations: append([]*Declaration(nil), d.declarationRecords...), types: cloneTypes(d.typeRegistry)},
 	}, nil
+}
+
+// Declarations returns immutable top-level records in source order.
+func (d *Document) Declarations() []*Declaration {
+	if d == nil {
+		return nil
+	}
+	return append([]*Declaration(nil), d.declarations...)
+}
+
+// Schema returns the retained immutable schema catalog.
+func (d *Document) Schema() *Schema {
+	if d == nil {
+		return nil
+	}
+	return d.schema
+}
+
+// Value returns an immutable view of a named top-level constant.
+func (d *Document) Value(name string) *Value {
+	if d == nil {
+		return nil
+	}
+	for _, declaration := range d.declarations {
+		if declaration.kind == DeclarationConst && declaration.name == name {
+			return declaration.Value()
+		}
+	}
+	return nil
+}
+
+// Root returns an immutable view of the implicit data root containing every
+// top-level constant and no schema declarations.
+func (d *Document) Root() *Value {
+	if d == nil {
+		return nil
+	}
+	node := &positionedValue{kind: valueObject, object: make(map[string]*positionedValue, len(d.names)), keyPos: make(map[string]token.Position, len(d.names)), objectKeys: append([]string(nil), d.names...), typ: compositeType(TypeMap, BuiltinType("any")), provenance: "document root"}
+	for _, name := range d.names {
+		if view := d.Value(name); view != nil {
+			node.object[name] = view.node
+		}
+		node.keyPos[name] = d.positions[name]
+	}
+	return &Value{node: node}
+}
+
+// Equal compares the ordered declarations, constants, and default selector
+// using typed semantic equality. Source formatting, spans, and reference
+// positions are not value semantics, but the complete retained schema payload
+// (struct fields and defaults, enum members, alias and union targets) is
+// compared, so identity loss cannot pass as equality.
+func (d *Document) Equal(other *Document) bool {
+	if d == nil || other == nil {
+		return d == other
+	}
+	if d.defaultName != other.defaultName || len(d.names) != len(other.names) {
+		return false
+	}
+	if len(d.declarations) != len(other.declarations) {
+		return false
+	}
+	for i, declaration := range d.declarations {
+		if !declarationEqual(declaration, other.declarations[i]) {
+			return false
+		}
+	}
+	for i, name := range d.names {
+		if name != other.names[i] || !equalTypedValue(d.values[name], other.values[name]) {
+			return false
+		}
+	}
+	return true
+}
+
+func cloneTypes(types map[string]*Type) map[string]*Type {
+	result := make(map[string]*Type, len(types))
+	for name, typ := range types {
+		result[name] = typ
+	}
+	return result
 }
 
 // Names returns the top-level const names in source order.
@@ -113,6 +206,16 @@ func (d *Document) Names() []string {
 		return nil
 	}
 	return append([]string(nil), d.names...)
+}
+
+// Source returns a copy of the original source text when the document was
+// parsed from text. It is useful for preserving schema declarations because
+// the legacy value-only Marshal API intentionally remains unchanged.
+func (d *Document) Source() string {
+	if d == nil {
+		return ""
+	}
+	return d.source
 }
 
 // Has reports whether name is a top-level const.

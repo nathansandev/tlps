@@ -1,0 +1,1 @@
+struct Bad { x = 1; x = 2 }

@@ -1,0 +1,103 @@
+case_id	language	spec_version	category	input_path	semantic_expected_path	output_expected_path	error_category	error_offset	error_line	error_column	limits
+TLPS-VALID-001	tlps	v0.3.0	valid	testdata/spec/tlps/valid/scalars-and-compounds.tlps	testdata/spec/tlps/valid/scalars-and-compounds.semantic						
+TLPS-VALID-002	tlps	v0.3.0	valid	testdata/spec/tlps/valid/declaration-order.tlps	testdata/spec/tlps/valid/declaration-order.semantic						
+TLPS-VALID-003	tlps	v0.3.0	valid	testdata/spec/tlps/valid/strings-and-keys.tlps	testdata/spec/tlps/valid/strings-and-keys.semantic						
+TLPS-VALID-004	tlps	v0.3.0	valid	testdata/spec/tlps/valid/struct-presence.tlps	testdata/spec/tlps/valid/struct-presence.semantic						
+TLPS-VALID-005	tlps	v0.3.0	valid	testdata/spec/tlps/valid/aliases-unions-enums.tlps	testdata/spec/tlps/valid/aliases-unions-enums.semantic						
+TLPS-VALID-006	tlps	v0.3.0	valid	testdata/spec/tlps/valid/references-and-default.tlps	testdata/spec/tlps/valid/references-and-default.semantic						
+TLPS-VALID-007	tlps	v0.3.0	valid	testdata/spec/tlps/valid/recursive-guards.tlps	testdata/spec/tlps/valid/recursive-guards.semantic						
+TLPS-VALID-008	tlps	v0.3.0	valid	testdata/spec/tlps/valid/typed-collections.tlps	testdata/spec/tlps/valid/typed-collections.semantic						
+TLPS-VALID-009	tlps	v0.3.0	valid	testdata/spec/tlps/valid/comments-and-semicolon-omission.tlps	testdata/spec/tlps/valid/comments-and-semicolon-omission.semantic						
+TLPS-VALID-010	tlps	v0.3.0	valid	testdata/spec/tlps/valid/empty.tlps	testdata/spec/tlps/valid/empty.semantic						
+TLPS-VALID-011	tlps	v0.3.0	valid	testdata/spec/tlps/valid/comments-only.tlps	testdata/spec/tlps/valid/comments-only.semantic						
+TLPS-VALID-012	tlps	v0.3.0	valid	testdata/spec/tlps/valid/numeric-forms.tlps	testdata/spec/tlps/valid/numeric-forms.semantic						
+TLPS-VALID-013	tlps	v0.3.0	valid	testdata/spec/tlps/valid/schema-only.tlps	testdata/spec/tlps/valid/schema-only.semantic						
+TLPS-VALID-014	tlps	v0.3.0	valid	testdata/spec/tlps/valid/struct-definitions.tlps	testdata/spec/tlps/valid/struct-definitions.semantic						
+TLPS-VALID-015	tlps	v0.3.0	valid	testdata/spec/tlps/valid/struct-instantiations.tlps	testdata/spec/tlps/valid/struct-instantiations.semantic						
+TLPS-INVALID-001	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/duplicate-key.tlps	testdata/spec/tlps/invalid/duplicate-key.error		duplicate-key	24	1	25	
+TLPS-INVALID-002	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/forward-reference.tlps	testdata/spec/tlps/invalid/forward-reference.error		forward-reference	13	1	14	
+TLPS-INVALID-003	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/unicode-identifier.tlps	testdata/spec/tlps/invalid/unicode-identifier.error		non-ascii-identifier	6	1	7	
+TLPS-INVALID-004	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/reserved-object-key.tlps	testdata/spec/tlps/invalid/reserved-object-key.error		reserved-object-key	16	1	17	
+TLPS-INVALID-005	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/unknown-escape.tlps	testdata/spec/tlps/invalid/unknown-escape.error		unknown-escape	14	1	15	
+TLPS-INVALID-006	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/invalid-numeric-escape.tlps	testdata/spec/tlps/invalid/invalid-numeric-escape.error		invalid-numeric-escape	14	1	15	
+TLPS-INVALID-007	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/surrogate-escape.tlps	testdata/spec/tlps/invalid/surrogate-escape.error		non-scalar-escape	14	1	15	
+TLPS-INVALID-008	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/out-of-range-escape.tlps	testdata/spec/tlps/invalid/out-of-range-escape.error		non-scalar-escape	14	1	15	
+TLPS-INVALID-009	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/unescaped-control.tlps	testdata/spec/tlps/invalid/unescaped-control.error		unescaped-control	14	1	15	
+TLPS-INVALID-010	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/unterminated-string.tlps	testdata/spec/tlps/invalid/unterminated-string.error		unterminated-string	14	1	15	
+TLPS-INVALID-011	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/unterminated-comment.tlps	testdata/spec/tlps/invalid/unterminated-comment.error		unterminated-comment	0	1	1	
+TLPS-INVALID-012	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/leading-dot.tlps	testdata/spec/tlps/invalid/leading-dot.error		invalid-number	10	1	11	
+TLPS-INVALID-013	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/trailing-dot.tlps	testdata/spec/tlps/invalid/trailing-dot.error		invalid-number	10	1	11	
+TLPS-INVALID-014	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/incomplete-exponent.tlps	testdata/spec/tlps/invalid/incomplete-exponent.error		invalid-number	10	1	11	
+TLPS-INVALID-015	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/invalid-separator.tlps	testdata/spec/tlps/invalid/invalid-separator.error		invalid-number	10	1	11	
+TLPS-INVALID-016	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/plus-sign.tlps	testdata/spec/tlps/invalid/plus-sign.error		invalid-number	10	1	11	
+TLPS-INVALID-017	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/hex-number.tlps	testdata/spec/tlps/invalid/hex-number.error		invalid-number	10	1	11	
+TLPS-INVALID-018	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/missing-value.tlps	testdata/spec/tlps/invalid/missing-value.error		invalid-value	10	1	11	
+TLPS-INVALID-019	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/unknown-struct.tlps	testdata/spec/tlps/invalid/unknown-struct.error		unknown-struct	10	1	11	
+TLPS-INVALID-020	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/unknown-field.tlps	testdata/spec/tlps/invalid/unknown-field.error		unknown-field	46	2	17	
+TLPS-INVALID-021	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/duplicate-struct.tlps	testdata/spec/tlps/invalid/duplicate-struct.error		duplicate-struct	35	2	8	
+TLPS-INVALID-022	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/duplicate-field.tlps	testdata/spec/tlps/invalid/duplicate-field.error		duplicate-field	20	1	21	
+TLPS-INVALID-023	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/name-conflict.tlps	testdata/spec/tlps/invalid/name-conflict.error		struct-const-conflict	34	2	7	
+TLPS-INVALID-024	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/missing-required.tlps	testdata/spec/tlps/invalid/missing-required.error		missing-required-field	45	1	46	
+TLPS-INVALID-025	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/optional-default.tlps	testdata/spec/tlps/invalid/optional-default.error		invalid-optional-default	16	1	17	
+TLPS-INVALID-026	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/unguarded-recursion.tlps	testdata/spec/tlps/invalid/unguarded-recursion.error		unguarded-recursion	14	1	15	
+TLPS-INVALID-027	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/duplicate-union-branch.tlps	testdata/spec/tlps/invalid/duplicate-union-branch.error		duplicate-union-branch	5	1	6	
+TLPS-INVALID-028	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/ambiguous-union.tlps	testdata/spec/tlps/invalid/ambiguous-union.error		ambiguous-type	28	1	29	
+TLPS-INVALID-029	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/invalid-enum-value.tlps	testdata/spec/tlps/invalid/invalid-enum-value.error		enum-value-mismatch	53	1	54	
+TLPS-INVALID-030	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/empty-inference.tlps	testdata/spec/tlps/invalid/empty-inference.error		empty-inference	10	1	11	
+TLPS-INVALID-031	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/type-mismatch.tlps	testdata/spec/tlps/invalid/type-mismatch.error		type-mismatch	25	1	26	
+TLPS-INVALID-032	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/numeric-range.tlps	testdata/spec/tlps/invalid/numeric-range.error		numeric-range	16	1	17	
+TLPS-INVALID-033	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/type-arity.tlps	testdata/spec/tlps/invalid/type-arity.error		type-arity	25	1	26	
+TLPS-INVALID-034	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/optional-nested.tlps	testdata/spec/tlps/invalid/optional-nested.error		invalid-optional	34	1	35	
+TLPS-INVALID-035	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/reserved-const-name.tlps	testdata/spec/tlps/invalid/reserved-const-name.error		reserved-name	6	1	7	
+TLPS-INVALID-036	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/default-not-final.tlps	testdata/spec/tlps/invalid/default-not-final.error		default-not-final	24	1	25	
+TLPS-INVALID-037	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/default-target.tlps	testdata/spec/tlps/invalid/default-target.error		default-target	21	1	22	
+TLPS-INVALID-038	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/enum-comma-separator.tlps	testdata/spec/tlps/invalid/enum-comma-separator.error		enum-separator	31	1	32	
+TLPS-INVALID-039	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/object-missing-comma.tlps	testdata/spec/tlps/invalid/object-missing-comma.error		missing-comma	16	1	17	
+TLPS-INVALID-040	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/return-statement.tlps	testdata/spec/tlps/invalid/return-statement.error		invalid-declaration	14	2	1	
+TLPS-INVALID-041	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/invalid-null-context.tlps	testdata/spec/tlps/invalid/invalid-null-context.error		type-mismatch	18	1	19	
+TLPS-INVALID-042	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/bom.tlps	testdata/spec/tlps/invalid/bom.error		bom	0	1	1	
+TLPS-INVALID-043	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/identifier-value.tlps	testdata/spec/tlps/invalid/identifier-value.error		invalid-value	10	1	11	
+TLPS-INVALID-044	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/duplicate-const.tlps	testdata/spec/tlps/invalid/duplicate-const.error		duplicate-declaration	19	1	20	
+TLPS-INVALID-045	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/missing-struct-name.tlps	testdata/spec/tlps/invalid/missing-struct-name.error		invalid-declaration	7	1	8	
+TLPS-INVALID-046	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/missing-struct-brace.tlps	testdata/spec/tlps/invalid/missing-struct-brace.error		invalid-declaration	14	1	15	
+TLPS-INVALID-047	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/missing-struct-field.tlps	testdata/spec/tlps/invalid/missing-struct-field.error		invalid-declaration	11	1	12	
+TLPS-INVALID-048	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/struct-forward-reference.tlps	testdata/spec/tlps/invalid/struct-forward-reference.error		unknown-struct	10	1	11	
+TLPS-INVALID-049	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/name-conflict-reverse.tlps	testdata/spec/tlps/invalid/name-conflict-reverse.error		struct-const-conflict	25	2	8	
+TLPS-INVALID-050	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/optional-top-level.tlps	testdata/spec/tlps/invalid/optional-top-level.error		invalid-optional	6	1	7	
+TLPS-INVALID-051	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/optional-nested-composite.tlps	testdata/spec/tlps/invalid/optional-nested-composite.error		invalid-optional	6	1	7	
+TLPS-INVALID-052	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/unknown-type-boolean.tlps	testdata/spec/tlps/invalid/unknown-type-boolean.error		unknown-type	9	1	10	
+TLPS-INVALID-053	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/unknown-type-constructor.tlps	testdata/spec/tlps/invalid/unknown-type-constructor.error		unknown-type	9	1	10	
+TLPS-INVALID-054	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/nullable-suffix.tlps	testdata/spec/tlps/invalid/nullable-suffix.error		invalid-declaration	15	1	16	
+TLPS-INVALID-055	tlps	v0.3.0	invalid	testdata/spec/tlps/invalid/empty-any.tlps	testdata/spec/tlps/invalid/empty-any.error		empty-inference	15	1	16	
+TLPS-CANON-001	tlps	v0.3.0	canonical	testdata/spec/tlps/canonical/basic.tlps	testdata/spec/tlps/canonical/basic.semantic	testdata/spec/tlps/canonical/basic.output					
+TLPS-CANON-002	tlps	v0.3.0	canonical	testdata/spec/tlps/canonical/schema.tlps	testdata/spec/tlps/canonical/schema.semantic	testdata/spec/tlps/canonical/schema.output					
+TLPS-CANON-003	tlps	v0.3.0	canonical	testdata/spec/tlps/canonical/references.tlps	testdata/spec/tlps/canonical/references.semantic	testdata/spec/tlps/canonical/references.output					
+TLPS-CANON-004	tlps	v0.3.0	canonical	testdata/spec/tlps/canonical/numbers-and-keys.tlps	testdata/spec/tlps/canonical/numbers-and-keys.semantic	testdata/spec/tlps/canonical/numbers-and-keys.output					
+TLPS-CANON-005	tlps	v0.3.0	canonical	testdata/spec/tlps/canonical/empty.tlps	testdata/spec/tlps/canonical/empty.semantic	testdata/spec/tlps/canonical/empty.output					
+TLPS-CANON-006	tlps	v0.3.0	canonical	testdata/spec/tlps/canonical/float-zero.tlps	testdata/spec/tlps/canonical/float-zero.semantic	testdata/spec/tlps/canonical/float-zero.output					
+TLPS-LIMIT-001	tlps	v0.3.0	limits	testdata/spec/tlps/limits/exact-input.tlps	testdata/spec/tlps/limits/exact-input.semantic						input-exact
+TLPS-LIMIT-002	tlps	v0.3.0	limits	testdata/spec/tlps/limits/exact-input.tlps	testdata/spec/tlps/limits/input-over.error		resource-limit	0	1	1	input-over
+TLPS-LIMIT-003	tlps	v0.3.0	limits	testdata/spec/tlps/limits/array.tlps	testdata/spec/tlps/limits/array.semantic						array-two
+TLPS-LIMIT-004	tlps	v0.3.0	limits	testdata/spec/tlps/limits/array.tlps	testdata/spec/tlps/limits/array-over.error		resource-limit	19	1	20	array-one
+TLPS-LIMIT-005	tlps	v0.3.0	limits	testdata/spec/tlps/limits/map.tlps	testdata/spec/tlps/limits/map.semantic						map-two
+TLPS-LIMIT-006	tlps	v0.3.0	limits	testdata/spec/tlps/limits/map.tlps	testdata/spec/tlps/limits/map-over.error		resource-limit	30	1	31	map-one
+TLPS-LIMIT-007	tlps	v0.3.0	limits	testdata/spec/tlps/limits/value-depth.tlps	testdata/spec/tlps/limits/value-depth.semantic						value-depth-two
+TLPS-LIMIT-008	tlps	v0.3.0	limits	testdata/spec/tlps/limits/value-depth.tlps	testdata/spec/tlps/limits/value-depth-over.error		resource-limit	15	1	16	value-depth-one
+TLPS-LIMIT-009	tlps	v0.3.0	limits	testdata/spec/tlps/limits/type-depth.tlps	testdata/spec/tlps/limits/type-depth.semantic						type-depth-two
+TLPS-LIMIT-010	tlps	v0.3.0	limits	testdata/spec/tlps/limits/type-depth.tlps	testdata/spec/tlps/limits/type-depth-over.error		resource-limit	19	1	20	type-depth-one
+TLPS-LIMIT-011	tlps	v0.3.0	limits	testdata/spec/tlps/limits/declarations.tlps	testdata/spec/tlps/limits/declarations.semantic						declarations-two
+TLPS-LIMIT-012	tlps	v0.3.0	limits	testdata/spec/tlps/limits/declarations.tlps	testdata/spec/tlps/limits/declarations-over.error		resource-limit	13	1	14	declarations-one
+TLPS-LIMIT-013	tlps	v0.3.0	limits	testdata/spec/tlps/limits/identifier.tlps	testdata/spec/tlps/limits/identifier.semantic						identifier-four
+TLPS-LIMIT-014	tlps	v0.3.0	limits	testdata/spec/tlps/limits/identifier.tlps	testdata/spec/tlps/limits/identifier-over.error		resource-limit	6	1	7	identifier-three
+TLPS-LIMIT-015	tlps	v0.3.0	limits	testdata/spec/tlps/limits/string.tlps	testdata/spec/tlps/limits/string.semantic						string-four
+TLPS-LIMIT-016	tlps	v0.3.0	limits	testdata/spec/tlps/limits/string.tlps	testdata/spec/tlps/limits/string-over.error		resource-limit	13	1	14	string-three
+TLPS-LIMIT-017	tlps	v0.3.0	limits	testdata/spec/tlps/limits/fields.tlps	testdata/spec/tlps/limits/fields.semantic						fields-two
+TLPS-LIMIT-018	tlps	v0.3.0	limits	testdata/spec/tlps/limits/fields.tlps	testdata/spec/tlps/limits/fields-over.error		resource-limit	21	1	22	fields-one
+TLPS-LIMIT-019	tlps	v0.3.0	limits	testdata/spec/tlps/limits/enum.tlps	testdata/spec/tlps/limits/enum.semantic						enum-two
+TLPS-LIMIT-020	tlps	v0.3.0	limits	testdata/spec/tlps/limits/enum.tlps	testdata/spec/tlps/limits/enum-over.error		resource-limit	29	1	30	enum-one
+TLPS-LIMIT-021	tlps	v0.3.0	limits	testdata/spec/tlps/limits/union.tlps	testdata/spec/tlps/limits/union.semantic						union-three
+TLPS-LIMIT-022	tlps	v0.3.0	limits	testdata/spec/tlps/limits/union.tlps	testdata/spec/tlps/limits/union-over.error		resource-limit	30	1	31	union-two
+TLPS-LIMIT-023	tlps	v0.3.0	limits	testdata/spec/tlps/limits/type-nodes.tlps	testdata/spec/tlps/limits/type-nodes.semantic						type-nodes-three
+TLPS-LIMIT-024	tlps	v0.3.0	limits	testdata/spec/tlps/limits/type-nodes.tlps	testdata/spec/tlps/limits/type-nodes-over.error		resource-limit	23	1	24	type-nodes-two
+TLPS-LIMIT-025	tlps	v0.3.0	limits	testdata/spec/tlps/limits/value-nodes.tlps	testdata/spec/tlps/limits/value-nodes.semantic						value-nodes-three
+TLPS-LIMIT-026	tlps	v0.3.0	limits	testdata/spec/tlps/limits/value-nodes.tlps	testdata/spec/tlps/limits/value-nodes-over.error		resource-limit	18	1	19	value-nodes-two

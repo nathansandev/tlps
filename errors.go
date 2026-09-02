@@ -30,5 +30,20 @@ var (
 	ErrStructConstConflict = errors.New("name conflicts with struct/const")
 
 	// ErrDuplicateKey indicates that an object literal repeats a key.
-	ErrDuplicateKey = errors.New("duplicate object key")
+	ErrDuplicateKey         = errors.New("duplicate object key")
+	ErrDuplicateDeclaration = errors.New("duplicate declaration")
+	ErrDuplicateEnumMember  = errors.New("duplicate enum member")
+
+	ErrUnknownType            = errors.New("unknown type")
+	ErrTypeArity              = errors.New("invalid type argument arity")
+	ErrTypeDepth              = errors.New("type expression depth exceeded")
+	ErrTypeMismatch           = errors.New("type mismatch")
+	ErrNumericRange           = errors.New("numeric range error")
+	ErrEmptyInference         = errors.New("empty collection requires contextual type")
+	ErrInvalidOptional        = errors.New("invalid optional type placement")
+	ErrInvalidOptionalDefault = errors.New("optional field cannot have a default")
+	ErrAmbiguousType          = errors.New("ambiguous type")
+	ErrMissingRequiredField   = errors.New("missing required struct field")
+	ErrUnguardedRecursion     = errors.New("unguarded recursive struct reference")
+	ErrDuplicateBranch        = errors.New("duplicate union branch")
 )

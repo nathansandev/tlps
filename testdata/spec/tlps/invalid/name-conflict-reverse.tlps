@@ -1,0 +1,2 @@
+const Weapon = 1;
+struct Weapon { name = "" }

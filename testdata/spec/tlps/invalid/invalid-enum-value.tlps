@@ -1,0 +1,1 @@
+enum Mode: string { dev = "dev" } const mode: Mode = "other";

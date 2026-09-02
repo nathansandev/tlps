@@ -1,0 +1,8 @@
+struct Point { x = 0; y = 0 };
+const empty = Point{};
+const full = Point{x = 10, y = 20};
+const partial = Point{x = 10};
+const points = [Point{x = 1, y = 2}, Point{x = 3, y = 4}];
+const container = { pos: Point{x = 10, y = 20} };
+const spaced = Point   {   x = 5  ,   y = 7   };
+const trailing = Point{x = 1, y = 2,};

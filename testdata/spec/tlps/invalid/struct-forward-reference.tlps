@@ -1,0 +1,2 @@
+const w = Weapon{name = "Sword", damage = 10}
+struct Weapon { name = ""; damage = 0 }

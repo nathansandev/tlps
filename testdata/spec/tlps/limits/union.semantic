@@ -1,0 +1,3 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":[],"default":null}
+schema	/types/Choice	{"kind":"union","name":"Choice","branches":["string","int8","bool"],"identity":"union:Choice"}
+declaration	/declarations/0	{"index":0,"kind":"type","name":"Choice","declared_type":"string | int8 | bool","inferred_type":"Choice","dependencies":[]}

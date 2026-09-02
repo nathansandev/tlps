@@ -1,0 +1,3 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":["text"],"default":null}
+declaration	/declarations/0	{"index":0,"kind":"const","name":"text","declared_type":null,"inferred_type":"string","dependencies":[],"value_path":"/values/text"}
+value	/values/text	{"category":"string","type":"string","value":"four"}

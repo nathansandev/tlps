@@ -1,0 +1,11 @@
+// Semicolons between struct fields are optional when the next identifier is clear.
+struct Point {
+    x = 0
+    y = 0;
+}
+
+const point = Point{
+    x = 4,
+    y = 9,
+};
+const note = { text: "ok", };

@@ -18,7 +18,7 @@ decode target and never changes the root or named values.
 - 🎯 **Declarative Syntax**: Write data using TulipScript's `const` declarations—clean, readable, and self-documenting
 - 🔒 **Type Safety**: Compile-time guarantees with automatic struct mapping
 - 💬 **Documentation-First**: Comments support means your schema documents itself
-- 🌍 **Unicode-Native**: Full international character support out of the box
+- 🌍 **Unicode Strings**: UTF-8 strings are supported, while identifiers use the portable ASCII grammar
 - ⚡ **Developer Experience**: Familiar Go API with explicit document and named-value operations
 
 ---
@@ -121,6 +121,9 @@ string, or materialization budget.
 
 Older releases exposed `UnmarshalFile`. Migrate by calling `ParseFile` (or
 `ParseFileWithLimits`) and then `Decode`, `DecodeNamed`, or `DecodeDefault`.
+Callers that previously used `return` with `Unmarshal` must replace it with a
+final `default name;` declaration and call `UnmarshalDefault` or
+`DecodeDefault`; plain `Unmarshal` now decodes the complete root.
 The old `token.RETURN` selector was replaced by the final `default name;`
 declaration, and callers that used the token package must switch to
 `token.DEFAULT`.
@@ -421,7 +424,7 @@ Creates an encoder that writes to an output stream.
 | Unambiguous types | ✅ Yes | ⚠️ Number/float | ⚠️ Number/float | ✅ Yes |
 | Clear error messages | ✅ Yes | ⚠️ No | ⚠️ No | ✅ Yes |
 | Go struct tags | ✅ Yes | ✅ Yes | ⚠️ Limited | ✅ Yes |
-| Unicode identifiers | ✅ Yes | ⚠️ Limited | ⚠️ Limited | ⚠️ Limited |
+| Unicode identifiers | ❌ No, ASCII only | ⚠️ Limited | ⚠️ Limited | ⚠️ Limited |
 
 ---
 
@@ -430,4 +433,4 @@ Creates an encoder that writes to an output stream.
 - **[TulipScript](https://github.com/nathansandev/tulipscript)** - Main language repository
 - **[Garden](https://github.com/nathansandev/tulipscript/tree/main/cmd/garden)** - Package manager powered by tlps
 
-Last reviewed: 2026-08-27
+Last reviewed: 2026-08-28

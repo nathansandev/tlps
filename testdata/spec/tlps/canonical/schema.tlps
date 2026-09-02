@@ -1,0 +1,5 @@
+type Port = uint16
+struct Server { port: Port = 80; host: string = "localhost" }
+enum Mode: string { dev = "dev"; prod = "prod" }
+const server = Server!{extra = true, host = "edge"}
+default server

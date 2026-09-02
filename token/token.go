@@ -20,6 +20,10 @@ const (
 	// Operators and delimiters
 	ASSIGN    // =
 	COLON     // :
+	BANG      // !
+	PIPE      // |
+	LT        // <
+	GT        // >
 	COMMA     // ,
 	SEMICOLON // ;
 
@@ -31,6 +35,8 @@ const (
 	// Keywords
 	CONST   // const
 	STRUCT  // struct
+	TYPE    // type
+	ENUM    // enum
 	DEFAULT // default
 )
 
@@ -74,6 +80,14 @@ func (tt TokenType) String() string {
 		return "="
 	case COLON:
 		return ":"
+	case BANG:
+		return "!"
+	case PIPE:
+		return "|"
+	case LT:
+		return "<"
+	case GT:
+		return ">"
 	case COMMA:
 		return ","
 	case SEMICOLON:
@@ -90,6 +104,10 @@ func (tt TokenType) String() string {
 		return "CONST"
 	case STRUCT:
 		return "STRUCT"
+	case TYPE:
+		return "TYPE"
+	case ENUM:
+		return "ENUM"
 	case DEFAULT:
 		return "DEFAULT"
 	default:
@@ -100,6 +118,8 @@ func (tt TokenType) String() string {
 var keywords = map[string]TokenType{
 	"const":   CONST,
 	"struct":  STRUCT,
+	"type":    TYPE,
+	"enum":    ENUM,
 	"default": DEFAULT,
 	"true":    BOOLEAN,
 	"false":   BOOLEAN,

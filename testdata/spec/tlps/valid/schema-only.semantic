@@ -1,0 +1,5 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":[],"default":null}
+schema	/types/Name	{"kind":"alias","name":"Name","underlying":"string","identity":"alias:Name"}
+schema	/types/Empty	{"kind":"struct","name":"Empty","identity":"struct:Empty","fields":[]}
+declaration	/declarations/0	{"index":0,"kind":"type","name":"Name","declared_type":"string","inferred_type":"Name","dependencies":[]}
+declaration	/declarations/1	{"index":1,"kind":"struct","name":"Empty","declared_type":null,"inferred_type":"Empty","dependencies":[]}

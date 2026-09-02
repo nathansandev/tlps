@@ -1,0 +1,8 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":["base","alias"],"default":"alias"}
+declaration	/declarations/0	{"index":0,"kind":"const","name":"base","declared_type":null,"inferred_type":"map<number>","dependencies":[],"value_path":"/values/base"}
+value	/values/base	{"category":"object","type":"map<number>","keys":["value"],"mixed":false}
+value	/values/base/value	{"category":"number","type":"number","lexeme":"1","canonical":"1"}
+declaration	/declarations/1	{"index":1,"kind":"const","name":"alias","declared_type":null,"inferred_type":"map<number>","dependencies":["base"],"reference":"base","value_path":"/values/alias"}
+value	/values/alias	{"category":"object","type":"map<number>","reference":"base","provenance":"const reference","keys":["value"],"mixed":false}
+value	/values/alias/value	{"category":"number","type":"number","lexeme":"1","canonical":"1"}
+declaration	/declarations/2	{"index":2,"kind":"default","name":"alias","dependencies":["alias"]}

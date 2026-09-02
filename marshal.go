@@ -108,7 +108,7 @@ import (
 //
 //	var config struct {
 //	    Host string `tlps:"host"`
-//	    Port float64 `tlps:"port"`  // Use float64 for number type
+//	    Port int `tlps:"port"`      // Exact integer decoding
 //	}
 //	err := tlps.Unmarshal([]byte(`const host = "localhost"; const port = 8080;`), &config)
 func Unmarshal(data []byte, v any) error {
@@ -178,25 +178,7 @@ func MarshalIndent(v any, prefix, indent string) ([]byte, error) {
 
 // Marshal returns the canonical encoding of the complete document root.
 func (d *Document) Marshal() ([]byte, error) {
-	if d == nil {
-		return nil, &InvalidMarshalError{}
-	}
-	var buf bytes.Buffer
-	materializer := &materializer{budget: newTraversalBudget(d.limits)}
-	state := newMarshalState()
-	for _, name := range d.names {
-		value, err := materializer.clone(d.values[name])
-		if err != nil {
-			return nil, fmt.Errorf("tlps: %w", err)
-		}
-		if err := writeConst(name, reflect.ValueOf(value), &buf, state); err != nil {
-			return nil, err
-		}
-	}
-	if d.defaultName != "" {
-		fmt.Fprintf(&buf, "default %s;\n", d.defaultName)
-	}
-	return buf.Bytes(), nil
+	return d.marshalDocument()
 }
 
 // MarshalIndent returns the canonical encoding of the complete document root.
@@ -206,6 +188,200 @@ func (d *Document) MarshalIndent(prefix, indent string) ([]byte, error) {
 		return nil, err
 	}
 	return reindent(data, prefix, indent), nil
+}
+
+// ---------------------------------------------------------------------------
+// Parsed-document marshaling
+// ---------------------------------------------------------------------------
+
+// marshalDocument writes the complete parsed document in canonical TLPS
+// syntax, preserving declaration order and retained schema information.
+func (d *Document) marshalDocument() ([]byte, error) {
+	if d == nil {
+		return nil, &InvalidMarshalError{}
+	}
+	var buf bytes.Buffer
+	budget := newTraversalBudget(d.limits)
+	for _, declaration := range d.declarations {
+		switch declaration.kind {
+		case DeclarationConst:
+			if err := checkCanonicalValue(declaration.value, budget); err != nil {
+				return nil, fmt.Errorf("tlps: %w", err)
+			}
+			buf.WriteString("const ")
+			buf.WriteString(declaration.name)
+			if declaration.declaredType != nil {
+				buf.WriteString(": ")
+				buf.WriteString(declaration.declaredType.String())
+			}
+			buf.WriteString(" = ")
+			if declaration.refPos != (token.Position{}) && len(declaration.dependencies) == 1 {
+				buf.WriteString(declaration.dependencies[0])
+			} else {
+				if err := writePositionedValue(&buf, declaration.value); err != nil {
+					return nil, err
+				}
+			}
+			buf.WriteString(";\n")
+		case DeclarationType:
+			fmt.Fprintf(&buf, "type %s = %s;\n", declaration.name, declaration.declaredType)
+		case DeclarationStruct:
+			for _, name := range declaration.structDef.fields {
+				if value := declaration.structDef.fieldDefs[name].defaultValue; value != nil {
+					if err := checkCanonicalValue(value, budget); err != nil {
+						return nil, fmt.Errorf("tlps: %w", err)
+					}
+				}
+			}
+			if err := writeStructDeclaration(&buf, declaration.structDef); err != nil {
+				return nil, err
+			}
+		case DeclarationEnum:
+			for _, member := range declaration.enum.members {
+				if err := checkCanonicalValue(member.value, budget); err != nil {
+					return nil, fmt.Errorf("tlps: %w", err)
+				}
+			}
+			if err := writeEnumDeclaration(&buf, declaration.enum); err != nil {
+				return nil, err
+			}
+		case DeclarationDefault:
+			fmt.Fprintf(&buf, "default %s;\n", declaration.name)
+		}
+	}
+	return buf.Bytes(), nil
+}
+
+func checkCanonicalValue(value *positionedValue, budget *traversalBudget) error {
+	if value == nil {
+		return nil
+	}
+	if err := budget.enter(value.pos, "canonical encoding"); err != nil {
+		return err
+	}
+	defer budget.leave()
+	if value.kind == valueArray {
+		for _, child := range value.array {
+			if err := checkCanonicalValue(child, budget); err != nil {
+				return err
+			}
+		}
+	}
+	if value.kind == valueObject {
+		for _, key := range value.objectKeys {
+			if err := checkCanonicalValue(value.object[key], budget); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func writeStructDeclaration(buf *bytes.Buffer, def *structDefinition) error {
+	fmt.Fprintf(buf, "struct %s {\n", def.name)
+	for _, name := range def.fields {
+		field := def.fieldDefs[name]
+		buf.WriteString("    ")
+		buf.WriteString(name)
+		if field.typ != nil {
+			buf.WriteString(": ")
+			buf.WriteString(field.typ.String())
+		}
+		if field.defaultValue != nil {
+			buf.WriteString(" = ")
+			if err := writePositionedValue(buf, field.defaultValue); err != nil {
+				return err
+			}
+		}
+		buf.WriteString(";\n")
+	}
+	buf.WriteString("};\n")
+	return nil
+}
+
+func writeEnumDeclaration(buf *bytes.Buffer, def *enumDefinition) error {
+	fmt.Fprintf(buf, "enum %s: %s {\n", def.name, def.backing)
+	for _, member := range def.members {
+		buf.WriteString("    ")
+		buf.WriteString(member.name)
+		buf.WriteString(" = ")
+		if err := writePositionedValue(buf, member.value); err != nil {
+			return err
+		}
+		buf.WriteString(";\n")
+	}
+	buf.WriteString("};\n")
+	return nil
+}
+
+// writePositionedValue writes a parsed value using its canonical TLPS
+// representation. Source-position metadata is used only for limit errors.
+func writePositionedValue(buf *bytes.Buffer, value *positionedValue) error {
+	if value == nil {
+		buf.WriteString("null")
+		return nil
+	}
+	switch value.kind {
+	case valueNull:
+		buf.WriteString("null")
+	case valueBool:
+		buf.WriteString(strconv.FormatBool(value.boolVal))
+	case valueString:
+		buf.WriteString(strconv.Quote(value.stringVal))
+	case valueNumber:
+		if (numericKind(value.typ) == TypeFloat32 || numericKind(value.typ) == TypeFloat64) && value.numberVal.Equal(Number("0")) {
+			// Signed zero is normalized to positive zero for typed floats.
+			buf.WriteString("0")
+			break
+		}
+		buf.WriteString(value.numberVal.String())
+	case valueArray:
+		buf.WriteByte('[')
+		for i, child := range value.array {
+			if i > 0 {
+				buf.WriteString(", ")
+			}
+			if err := writePositionedValue(buf, child); err != nil {
+				return err
+			}
+		}
+		buf.WriteByte(']')
+	case valueObject:
+		if value.structName != "" {
+			buf.WriteString(value.structName)
+			if value.forced {
+				buf.WriteByte('!')
+			}
+			buf.WriteByte('{')
+			for i, key := range value.objectKeys {
+				if i > 0 {
+					buf.WriteString(", ")
+				}
+				buf.WriteString(formatObjectKey(key))
+				buf.WriteString(" = ")
+				if err := writePositionedValue(buf, value.object[key]); err != nil {
+					return err
+				}
+			}
+			buf.WriteByte('}')
+			break
+		}
+		buf.WriteByte('{')
+		for i, key := range value.objectKeys {
+			if i > 0 {
+				buf.WriteString(", ")
+			}
+			buf.WriteString(formatObjectKey(key))
+			buf.WriteString(": ")
+			if err := writePositionedValue(buf, value.object[key]); err != nil {
+				return err
+			}
+		}
+		buf.WriteByte('}')
+	default:
+		return fmt.Errorf("tlps: unsupported internal value kind %d", value.kind)
+	}
+	return nil
 }
 
 // Builder constructs a TLPS document with multiple named root values.
@@ -366,7 +542,7 @@ func (e *Encoder) EncodeDocument(doc *Document) error {
 }
 
 func validConstName(name string) bool {
-	return validIdentifier(name)
+	return validIdentifier(name) && !isReservedTypeName(name)
 }
 
 func validIdentifier(name string) bool {
@@ -609,7 +785,7 @@ func writeConst(name string, rv reflect.Value, buf *bytes.Buffer, state *marshal
 	case reflect.String:
 		fmt.Fprintf(buf, "const %s = %s;\n", name, strconv.Quote(rv.String()))
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		// Integers are marshaled as numbers (become float64 in TulipScript)
+		// Integers are marshaled as exact decimal number literals.
 		fmt.Fprintf(buf, "const %s = %d;\n", name, rv.Int())
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		fmt.Fprintf(buf, "const %s = %d;\n", name, rv.Uint())

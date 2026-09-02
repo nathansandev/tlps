@@ -1,0 +1,7 @@
+const integer = 8080;
+const decimal = 3.14;
+const negative = -10.5;
+const offset = -42;
+const large = 999999999999.999;
+const scientific = 1e6;
+const single: float32 = 3.14;

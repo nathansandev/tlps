@@ -1,0 +1,5 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":["a","b"],"default":null}
+declaration	/declarations/0	{"index":0,"kind":"const","name":"a","declared_type":null,"inferred_type":"number","dependencies":[],"value_path":"/values/a"}
+value	/values/a	{"category":"number","type":"number","lexeme":"1","canonical":"1"}
+declaration	/declarations/1	{"index":1,"kind":"const","name":"b","declared_type":null,"inferred_type":"number","dependencies":[],"value_path":"/values/b"}
+value	/values/b	{"category":"number","type":"number","lexeme":"2","canonical":"2"}

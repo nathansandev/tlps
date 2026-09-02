@@ -1,0 +1,9 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":["z","a","flag"],"default":null}
+declaration	/declarations/0	{"index":0,"kind":"const","name":"z","declared_type":null,"inferred_type":"map<number>","dependencies":[],"value_path":"/values/z"}
+value	/values/z	{"category":"object","type":"map<number>","keys":["b","a"],"mixed":false}
+value	/values/z/b	{"category":"number","type":"number","lexeme":"2","canonical":"2"}
+value	/values/z/a	{"category":"number","type":"number","lexeme":"1","canonical":"1"}
+declaration	/declarations/1	{"index":1,"kind":"const","name":"a","declared_type":null,"inferred_type":"number","dependencies":[],"value_path":"/values/a"}
+value	/values/a	{"category":"number","type":"number","lexeme":"1_000e-2","canonical":"10"}
+declaration	/declarations/2	{"index":2,"kind":"const","name":"flag","declared_type":null,"inferred_type":"bool","dependencies":[],"value_path":"/values/flag"}
+value	/values/flag	{"category":"bool","type":"bool","value":true}

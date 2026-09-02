@@ -1,0 +1,3 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":["value"],"default":null}
+declaration	/declarations/0	{"index":0,"kind":"const","name":"value","declared_type":"array<map<string>>","inferred_type":"array<map<string>>","dependencies":[],"value_path":"/values/value"}
+value	/values/value	{"category":"array","type":"array<map<string>>","declared_type":"array<map<string>>","length":0,"mixed":false}

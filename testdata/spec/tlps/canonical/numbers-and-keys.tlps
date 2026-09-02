@@ -1,0 +1,5 @@
+const values = [
+    -0,
+    1_000.50e-1,
+];
+const object = {"default": "reserved", "lib-a": "ok", plain: 2,};

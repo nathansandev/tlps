@@ -1,9 +1,10 @@
-// Package lexer implements a hand-written scanner for .tlps files
-// with full Unicode support.
+// Package lexer implements a hand-written scanner for .tlps files.
 package lexer
 
 import (
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/nathansandev/tlps/token"
 )
@@ -13,6 +14,7 @@ type Lexer struct {
 	input   []rune
 	pos     int
 	ch      rune
+	atEOF   bool
 	line    int
 	column  int
 	err     string
@@ -20,21 +22,57 @@ type Lexer struct {
 	errSeen bool
 }
 
-// New creates a new Lexer for the given input string.
+// New creates a lexer for input. Source is checked before conversion to runes,
+// because converting invalid UTF-8 to []rune would silently replace bytes.
 func New(input string) *Lexer {
-	l := &Lexer{
-		input:  []rune(input),
-		line:   1,
-		column: 0,
+	l := &Lexer{input: []rune(input), line: 1}
+	if !utf8.ValidString(input) {
+		for i := 0; i < len(input); {
+			r, size := utf8.DecodeRuneInString(input[i:])
+			if r == utf8.RuneError && size == 1 {
+				l.err = "invalid UTF-8"
+				l.errPos = invalidPosition(input, i)
+				break
+			}
+			i += size
+		}
+	}
+	if l.err == "" && len(input) >= 3 && input[0] == '\xef' && input[1] == '\xbb' && input[2] == '\xbf' {
+		l.err = "UTF-8 byte order mark is not allowed"
+		l.errPos = token.Position{Line: 1, Column: 1, Offset: 0}
 	}
 	l.readChar()
 	return l
 }
 
+func invalidPosition(input string, offset int) token.Position {
+	pos := token.Position{Line: 1, Column: 1, Offset: utf8.RuneCountInString(input[:offset])}
+	for i := 0; i < offset; {
+		r, size := utf8.DecodeRuneInString(input[i:])
+		if r == '\r' {
+			if i+size < offset && input[i+size] == '\n' {
+				i += size + 1
+			} else {
+				i += size
+			}
+			pos.Line++
+			pos.Column = 1
+			continue
+		}
+		if r == '\n' {
+			i += size
+			pos.Line++
+			pos.Column = 1
+			continue
+		}
+		i += size
+		pos.Column++
+	}
+	return pos
+}
+
 // NextToken returns the next token from the input.
 func (l *Lexer) NextToken() token.Token {
-	var tok token.Token
-
 	l.skipWhitespace()
 	l.skipComment()
 	if l.err != "" && !l.errSeen {
@@ -43,15 +81,30 @@ func (l *Lexer) NextToken() token.Token {
 	}
 
 	pos := l.position()
-
+	var tok token.Token
 	switch l.ch {
 	case 0:
-		tok.Literal = ""
-		tok.Type = token.EOF
+		if l.atEOF {
+			tok = token.Token{Type: token.EOF, Position: pos}
+		} else {
+			// A literal U+0000 in source is an illegal character, never EOF.
+			// Treating it as EOF would silently truncate the input.
+			l.setError(pos, "NUL character is not allowed in source")
+			tok = token.Token{Type: token.ILLEGAL, Literal: l.err, Position: pos}
+			l.errSeen = true
+		}
 	case '=':
 		tok = newToken(token.ASSIGN, l.ch, pos)
 	case ':':
 		tok = newToken(token.COLON, l.ch, pos)
+	case '!':
+		tok = newToken(token.BANG, l.ch, pos)
+	case '|':
+		tok = newToken(token.PIPE, l.ch, pos)
+	case '<':
+		tok = newToken(token.LT, l.ch, pos)
+	case '>':
+		tok = newToken(token.GT, l.ch, pos)
 	case ',':
 		tok = newToken(token.COMMA, l.ch, pos)
 	case ';':
@@ -67,79 +120,81 @@ func (l *Lexer) NextToken() token.Token {
 	case '"':
 		tok.Type = token.STRING
 		tok.Literal = l.readString(pos)
+		tok.Position = pos
 		if l.err != "" {
 			tok.Type = token.ILLEGAL
 			tok.Literal = l.err
 			l.errSeen = true
 		}
-		tok.Position = pos
 	case '-':
-		// Check if this is a negative number literal
-		if peek := l.peekChar(); peek != 0 && isDigit(peek) {
-			// This is a negative number - read it including the sign
+		if isDigit(l.peekChar()) {
 			tok.Type = token.NUMBER
 			tok.Literal = l.readNumber()
 			tok.Position = pos
+			if l.err != "" {
+				tok.Type = token.ILLEGAL
+				tok.Literal = l.err
+				l.errSeen = true
+			}
 			return tok
 		}
-		// A minus sign is only valid as the prefix of a number.
 		tok = newToken(token.ILLEGAL, l.ch, pos)
 	default:
-		if isLetter(l.ch) || isUnicode(l.ch) {
-			ident := l.readIdentifier()
-			tok.Type = token.LookupIdent(ident)
-			tok.Literal = ident
-			tok.Position = pos
+		if isLetter(l.ch) {
+			literal := l.readIdentifier()
+			tok = token.Token{Type: token.LookupIdent(literal), Literal: literal, Position: pos}
 			return tok
-		} else if isDigit(l.ch) {
+		}
+		if isDigit(l.ch) {
 			tok.Type = token.NUMBER
 			tok.Literal = l.readNumber()
 			tok.Position = pos
+			if l.err != "" {
+				tok.Type = token.ILLEGAL
+				tok.Literal = l.err
+				l.errSeen = true
+			}
 			return tok
-		} else {
-			tok = newToken(token.ILLEGAL, l.ch, pos)
 		}
+		if l.ch >= utf8.RuneSelf {
+			l.setError(pos, "non-ASCII identifier character")
+			tok = token.Token{Type: token.ILLEGAL, Literal: l.err, Position: pos}
+			l.errSeen = true
+			l.readChar()
+			return tok
+		}
+		tok = newToken(token.ILLEGAL, l.ch, pos)
 	}
-
 	l.readChar()
 	return tok
 }
 
 // Position returns the current lexer position.
-func (l *Lexer) Position() token.Position {
-	return l.position()
-}
+func (l *Lexer) Position() token.Position { return l.position() }
 
-// Err reports a lexical error and its source position, if one occurred.
-func (l *Lexer) Err() (token.Position, string) {
-	return l.errPos, l.err
-}
+// Err reports the first lexical error and its source position.
+func (l *Lexer) Err() (token.Position, string) { return l.errPos, l.err }
 
 func (l *Lexer) position() token.Position {
-	return token.Position{
-		Line:   l.line,
-		Column: l.column,
-		Offset: l.pos - 1,
-	}
+	return token.Position{Line: l.line, Column: l.column, Offset: l.pos - 1}
 }
 
 func (l *Lexer) readChar() {
-	if l.ch == '\n' {
+	if l.ch == '\n' && !l.atEOF {
 		l.line++
 		l.column = 0
 	}
-
 	if l.pos >= len(l.input) {
 		l.ch = 0
+		l.atEOF = true
 	} else {
 		l.ch = l.input[l.pos]
+		l.atEOF = false
 		l.column++
 	}
 	l.pos++
 }
 
-// peekChar returns the next character without advancing the position.
-// Returns 0 (nil rune) if at end of input.
 func (l *Lexer) peekChar() rune {
 	if l.pos >= len(l.input) {
 		return 0
@@ -148,128 +203,160 @@ func (l *Lexer) peekChar() rune {
 }
 
 func (l *Lexer) readIdentifier() string {
-	pos := l.pos - 1
-	for isLetter(l.ch) || isDigit(l.ch) || isUnicode(l.ch) {
+	start := l.pos - 1
+	for isLetter(l.ch) || isDigit(l.ch) {
 		l.readChar()
 	}
-	return string(l.input[pos : l.pos-1])
+	return string(l.input[start : l.pos-1])
 }
 
 func (l *Lexer) readString(start token.Position) string {
-	pos := l.pos // position after opening quote
-	terminated := false
+	begin := l.pos
+	escaped := false
 	for {
 		l.readChar()
-		if l.ch == '"' {
-			terminated = true
-			break
+		if l.atEOF {
+			l.setError(start, "unterminated string literal")
+			return string(l.input[begin:])
 		}
-		if l.ch == 0 {
-			break
+		if l.ch == '\\' && !escaped {
+			escaped = true
+			continue
 		}
-		// Handle escape sequences
-		if l.ch == '\\' {
-			l.readChar()
+		if l.ch == '"' && !escaped {
+			decoded, message := decodeString(string(l.input[begin : l.pos-1]))
+			if message != "" {
+				l.setError(start, message)
+				return ""
+			}
+			return decoded
 		}
+		escaped = false
 	}
-	end := l.pos - 1
-	if !terminated {
-		end = len(l.input)
-	}
-	if end < pos {
-		end = pos
-	}
-	result := string(l.input[pos:end])
-	if !terminated {
-		l.setError(start, "unterminated string literal")
-	}
-	return unescapeString(result)
 }
 
 func (l *Lexer) readNumber() string {
-	pos := l.pos - 1
-	// If we're on a negative sign, consume it and continue
-	if l.ch == '-' {
+	start := l.pos - 1
+	for !l.atEOF && !isNumberBoundary(l.ch) {
 		l.readChar()
 	}
-	// Read integer part (underscores allowed between digits)
-	for isDigit(l.ch) || l.ch == '_' {
-		l.readChar()
+	literal := string(l.input[start : l.pos-1])
+	if !validNumber(literal) {
+		l.setError(token.Position{Line: l.line, Column: l.column - len([]rune(literal)), Offset: start - 1}, "invalid number literal "+strconv.Quote(literal))
 	}
-	// Read fractional part (underscores allowed between digits)
-	if l.ch == '.' && l.pos < len(l.input) && (isDigit(l.input[l.pos]) || l.input[l.pos] == '_') {
-		l.readChar() // consume '.'
-		for isDigit(l.ch) || l.ch == '_' {
-			l.readChar()
+	return literal
+}
+
+func isNumberBoundary(ch rune) bool {
+	switch ch {
+	case 0, ' ', '\t', '\r', '\n', '=', ':', ',', ';', '{', '}', '[', ']', '!', '|', '<', '>', '"', '/':
+		return true
+	default:
+		return false
+	}
+}
+
+func validNumber(s string) bool {
+	if s == "" {
+		return false
+	}
+	i := 0
+	if s[0] == '-' {
+		i++
+	}
+	if i == len(s) || !consumeDigits(s, &i) {
+		return false
+	}
+	if i < len(s) && s[i] == '.' {
+		i++
+		if !consumeDigits(s, &i) {
+			return false
 		}
 	}
-	// Read exponent part
-	if (l.ch == 'e' || l.ch == 'E') && l.pos < len(l.input) {
-		next := l.input[l.pos]
-		if isDigit(next) || next == '+' || next == '-' {
-			l.readChar() // consume 'e' or 'E'
-			if l.ch == '+' || l.ch == '-' {
-				l.readChar() // consume sign
-			}
-			for isDigit(l.ch) || l.ch == '_' {
-				l.readChar()
-			}
+	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+		i++
+		if i < len(s) && (s[i] == '+' || s[i] == '-') {
+			i++
+		}
+		if !consumeDigits(s, &i) {
+			return false
 		}
 	}
-	result := string(l.input[pos : l.pos-1])
-	return result
+	return i == len(s)
+}
+
+func consumeDigits(s string, i *int) bool {
+	start := *i
+	lastDigit := false
+	for *i < len(s) {
+		c := s[*i]
+		if c >= '0' && c <= '9' {
+			lastDigit = true
+			(*i)++
+			continue
+		}
+		if c == '_' && lastDigit && *i+1 < len(s) && s[*i+1] >= '0' && s[*i+1] <= '9' {
+			lastDigit = false
+			(*i)++
+			continue
+		}
+		break
+	}
+	return *i > start && lastDigit
 }
 
 func (l *Lexer) skipWhitespace() {
-	for l.ch == ' ' || l.ch == '\t' || l.ch == '\n' || l.ch == '\r' {
+	for !l.atEOF && (l.ch == ' ' || l.ch == '\t' || l.ch == '\n' || l.ch == '\r') {
 		l.readChar()
 	}
 }
 
-// skipComment skips line and block comments.
 func (l *Lexer) skipComment() {
 	for {
-		if l.ch == '/' && l.pos < len(l.input) {
-			next := l.input[l.pos]
-			if next == '/' {
-				// Line comment: skip to end of line
-				for l.ch != '\n' && l.ch != 0 {
-					l.readChar()
-				}
-				l.skipWhitespace()
-				continue
-			}
-			if next == '*' {
-				commentPos := l.position()
-				// Block comment: skip to closing */
-				l.readChar() // consume '/'
-				l.readChar() // consume '*'
-				closed := false
-				for l.ch != 0 {
-					if l.ch == '*' && l.pos < len(l.input) && l.input[l.pos] == '/' {
-						l.readChar() // consume '*'
-						l.readChar() // consume '/'
-						closed = true
-						break
-					}
-					l.readChar()
-				}
-				if !closed {
-					l.setError(commentPos, "unterminated block comment")
-					return
-				}
-				l.skipWhitespace()
-				continue
-			}
+		if l.ch != '/' || l.pos >= len(l.input) {
+			return
 		}
-		return
+		next := l.input[l.pos]
+		if next == '/' {
+			for l.ch != '\n' && !l.atEOF {
+				if l.ch == 0 {
+					l.setError(l.position(), "NUL character is not allowed in source")
+				}
+				l.readChar()
+			}
+			l.skipWhitespace()
+			continue
+		}
+		if next != '*' {
+			return
+		}
+		commentPos := l.position()
+		l.readChar()
+		l.readChar()
+		closed := false
+		for !l.atEOF {
+			if l.ch == 0 {
+				l.setError(l.position(), "NUL character is not allowed in source")
+			}
+			if l.ch == '*' && l.pos < len(l.input) && l.input[l.pos] == '/' {
+				l.readChar()
+				l.readChar()
+				closed = true
+				break
+			}
+			l.readChar()
+		}
+		if !closed {
+			l.setError(commentPos, "unterminated block comment")
+			return
+		}
+		l.skipWhitespace()
 	}
 }
 
 func (l *Lexer) setError(pos token.Position, message string) {
 	if l.err == "" {
-		l.err = message
-		l.errPos = pos
+		l.err, l.errPos = message, pos
 	}
 }
 
@@ -281,122 +368,61 @@ func isLetter(ch rune) bool {
 	return ('a' <= ch && ch <= 'z') || ('A' <= ch && ch <= 'Z') || ch == '_'
 }
 
-func isDigit(ch rune) bool {
-	return '0' <= ch && ch <= '9'
-}
+func isDigit(ch rune) bool { return '0' <= ch && ch <= '9' }
 
-func isUnicode(ch rune) bool {
-	// Allow non-ASCII characters as identifier characters (emoji, CJK, etc.)
-	// but exclude Unicode digits to avoid ambiguity with number literals.
-	return ch >= 0x80 && !isUnicodeDigit(ch)
-}
-
-// isUnicodeDigit checks if a rune is a Unicode decimal digit (Nd category).
-func isUnicodeDigit(ch rune) bool {
-	// Quick check for common Unicode digit ranges
-	return (0x0660 <= ch && ch <= 0x0669) || // Arabic-Indic digits
-		(0x06F0 <= ch && ch <= 0x06F9) || // Extended Arabic-Indic digits
-		(0x07C0 <= ch && ch <= 0x07C9) || // NKo digits
-		(0x0966 <= ch && ch <= 0x096F) || // Devanagari digits
-		(0x09E6 <= ch && ch <= 0x09EF) || // Bengali digits
-		(0x0A66 <= ch && ch <= 0x0A6F) || // Gurmukhi digits
-		(0x0AE6 <= ch && ch <= 0x0AEF) || // Gujarati digits
-		(0x0B66 <= ch && ch <= 0x0B6F) || // Oriya digits
-		(0x0BE6 <= ch && ch <= 0x0BEF) || // Tamil digits
-		(0x0C66 <= ch && ch <= 0x0C6F) || // Telugu digits
-		(0x0CE6 <= ch && ch <= 0x0CEF) || // Kannada digits
-		(0x0D66 <= ch && ch <= 0x0D6F) || // Malayalam digits
-		(0x0DE6 <= ch && ch <= 0x0DEF) || // Sinhala digits
-		(0x0E50 <= ch && ch <= 0x0E59) || // Thai digits
-		(0x0ED0 <= ch && ch <= 0x0ED9) || // Lao digits
-		(0x0F20 <= ch && ch <= 0x0F29) || // Tibetan digits
-		(0x1040 <= ch && ch <= 0x1049) || // Myanmar digits
-		(0x1090 <= ch && ch <= 0x1099) || // Myanmar Shan digits
-		(0x17E0 <= ch && ch <= 0x17E9) || // Khmer digits
-		(0x1810 <= ch && ch <= 0x1819) || // Mongolian digits
-		(0x1946 <= ch && ch <= 0x194F) || // Limbu digits
-		(0x19D0 <= ch && ch <= 0x19D9) || // New Tai Lue digits
-		(0x1A80 <= ch && ch <= 0x1A89) || // Tai Tham Hora digits
-		(0x1A90 <= ch && ch <= 0x1A99) || // Tai Tham Tham digits
-		(0x1B50 <= ch && ch <= 0x1B59) || // Balinese digits
-		(0x1BB0 <= ch && ch <= 0x1BB9) || // Sundanese digits
-		(0x1C40 <= ch && ch <= 0x1C49) || // Lepcha digits
-		(0x1C50 <= ch && ch <= 0x1C59) || // Ol Chiki digits
-		(0xA620 <= ch && ch <= 0xA629) || // Vai digits
-		(0xA8D0 <= ch && ch <= 0xA8D9) || // Saurashtra digits
-		(0xA900 <= ch && ch <= 0xA909) || // Kayah Li digits
-		(0xA9D0 <= ch && ch <= 0xA9D9) || // Javanese digits
-		(0xAA50 <= ch && ch <= 0xAA59) || // Cham digits
-		(0xABF0 <= ch && ch <= 0xABF9) || // Meetei Mayek digits
-		(0xFF10 <= ch && ch <= 0xFF19) // Fullwidth digits
-}
-
-// unescapeString processes escape sequences in string literals.
-// Supports: \n \t \r \\ \" \/ \xNN \uNNNN \UNNNNNNNN
+// unescapeString is retained for package-local compatibility. Lexing uses the
+// strict decoder below and reports malformed escapes instead of preserving them.
 func unescapeString(s string) string {
-	result := make([]rune, 0, len(s))
-	runes := []rune(s)
-	for i := 0; i < len(runes); i++ {
-		if runes[i] == '\\' && i+1 < len(runes) {
-			i++
-			switch runes[i] {
-			case 'n':
-				result = append(result, '\n')
-			case 't':
-				result = append(result, '\t')
-			case 'r':
-				result = append(result, '\r')
-			case '\\':
-				result = append(result, '\\')
-			case '"':
-				result = append(result, '"')
-			case '/':
-				result = append(result, '/')
-			case 'x':
-				// Hex escape: \xNN (exactly 2 hex digits)
-				if i+2 < len(runes) {
-					hex := string(runes[i+1 : i+3])
-					if v, err := strconv.ParseInt(hex, 16, 32); err == nil {
-						result = append(result, rune(v))
-						i += 2
-					} else {
-						result = append(result, '\\', runes[i])
-					}
-				} else {
-					result = append(result, '\\', runes[i])
-				}
-			case 'u':
-				// Unicode escape: \uNNNN (exactly 4 hex digits)
-				if i+4 < len(runes) {
-					hex := string(runes[i+1 : i+5])
-					if v, err := strconv.ParseInt(hex, 16, 32); err == nil {
-						result = append(result, rune(v))
-						i += 4
-					} else {
-						result = append(result, '\\', runes[i])
-					}
-				} else {
-					result = append(result, '\\', runes[i])
-				}
-			case 'U':
-				// Extended Unicode escape: \UNNNNNNNN (exactly 8 hex digits)
-				if i+8 < len(runes) {
-					hex := string(runes[i+1 : i+9])
-					if v, err := strconv.ParseInt(hex, 16, 32); err == nil {
-						result = append(result, rune(v))
-						i += 8
-					} else {
-						result = append(result, '\\', runes[i])
-					}
-				} else {
-					result = append(result, '\\', runes[i])
-				}
-			default:
-				result = append(result, '\\', runes[i])
+	decoded, _ := decodeString(s)
+	return decoded
+}
+
+func decodeString(s string) (string, string) {
+	var out strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' {
+			if s[i] < 0x20 {
+				return "", "unescaped control character in string literal"
 			}
-		} else {
-			result = append(result, runes[i])
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if r == utf8.RuneError && size == 1 {
+				return "", "invalid UTF-8 in string literal"
+			}
+			out.WriteRune(r)
+			i += size - 1
+			continue
+		}
+		i++
+		if i >= len(s) {
+			return "", "truncated escape sequence"
+		}
+		switch s[i] {
+		case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+			chars := map[byte]rune{'"': '"', '\\': '\\', '/': '/', 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t'}
+			out.WriteRune(chars[s[i]])
+		case 'x', 'u', 'U':
+			digits := 2
+			if s[i] == 'u' {
+				digits = 4
+			} else if s[i] == 'U' {
+				digits = 8
+			}
+			if i+digits >= len(s) {
+				return "", "truncated numeric escape"
+			}
+			value, err := strconv.ParseUint(s[i+1:i+1+digits], 16, 32)
+			if err != nil {
+				return "", "invalid numeric escape"
+			}
+			r := rune(value)
+			if r > utf8.MaxRune || r >= 0xD800 && r <= 0xDFFF {
+				return "", "numeric escape is not a Unicode scalar value"
+			}
+			out.WriteRune(r)
+			i += digits
+		default:
+			return "", "unknown escape sequence"
 		}
 	}
-	return string(result)
+	return out.String(), ""
 }

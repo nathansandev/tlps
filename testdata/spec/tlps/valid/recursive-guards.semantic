@@ -1,0 +1,13 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":["root","child"],"default":null}
+schema	/types/Node	{"kind":"struct","name":"Node","identity":"struct:Node","fields":["value","next"]}
+field	/types/Node/fields/value	{"name":"value","type":"int64","required":true,"optional":false,"has_default":false}
+field	/types/Node/fields/next	{"name":"next","type":"optional<Node>","required":false,"optional":true,"has_default":false}
+declaration	/declarations/0	{"index":0,"kind":"struct","name":"Node","declared_type":null,"inferred_type":"Node","dependencies":[]}
+declaration	/declarations/1	{"index":1,"kind":"const","name":"root","declared_type":null,"inferred_type":"Node","dependencies":[],"value_path":"/values/root"}
+value	/values/root	{"category":"object","type":"Node","struct":"Node","forced":false,"keys":["value"],"absent_fields":["next"]}
+value	/values/root/value	{"category":"number","type":"int64","declared_type":"int64","lexeme":"1","canonical":"1"}
+declaration	/declarations/2	{"index":2,"kind":"const","name":"child","declared_type":null,"inferred_type":"Node","dependencies":[],"value_path":"/values/child"}
+value	/values/child	{"category":"object","type":"Node","struct":"Node","forced":false,"keys":["value","next"],"absent_fields":[]}
+value	/values/child/value	{"category":"number","type":"int64","declared_type":"int64","lexeme":"2","canonical":"2"}
+value	/values/child/next	{"category":"object","type":"Node","struct":"Node","forced":false,"keys":["value"],"absent_fields":["next"]}
+value	/values/child/next/value	{"category":"number","type":"int64","declared_type":"int64","lexeme":"3","canonical":"3"}

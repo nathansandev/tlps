@@ -1,0 +1,12 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":["point","note"],"default":null}
+schema	/types/Point	{"kind":"struct","name":"Point","identity":"struct:Point","fields":["x","y"]}
+field	/types/Point/fields/x	{"name":"x","type":"number","required":false,"optional":false,"has_default":true,"default":{"category":"number","lexeme":"0","canonical":"0"}}
+field	/types/Point/fields/y	{"name":"y","type":"number","required":false,"optional":false,"has_default":true,"default":{"category":"number","lexeme":"0","canonical":"0"}}
+declaration	/declarations/0	{"index":0,"kind":"struct","name":"Point","declared_type":null,"inferred_type":"Point","dependencies":[]}
+declaration	/declarations/1	{"index":1,"kind":"const","name":"point","declared_type":null,"inferred_type":"Point","dependencies":[],"value_path":"/values/point"}
+value	/values/point	{"category":"object","type":"Point","struct":"Point","forced":false,"keys":["x","y"],"absent_fields":[]}
+value	/values/point/x	{"category":"number","type":"number","lexeme":"4","canonical":"4"}
+value	/values/point/y	{"category":"number","type":"number","lexeme":"9","canonical":"9"}
+declaration	/declarations/2	{"index":2,"kind":"const","name":"note","declared_type":null,"inferred_type":"map<string>","dependencies":[],"value_path":"/values/note"}
+value	/values/note	{"category":"object","type":"map<string>","keys":["text"],"mixed":false}
+value	/values/note/text	{"category":"string","type":"string","value":"ok"}

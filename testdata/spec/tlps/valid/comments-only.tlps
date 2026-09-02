@@ -1,0 +1,2 @@
+// Comments do not create declarations.
+/* A block comment is also trivia. */

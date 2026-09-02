@@ -1,0 +1,15 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":["integer","decimal","negative","offset","large","scientific","single"],"default":null}
+declaration	/declarations/0	{"index":0,"kind":"const","name":"integer","declared_type":null,"inferred_type":"number","dependencies":[],"value_path":"/values/integer"}
+value	/values/integer	{"category":"number","type":"number","lexeme":"8080","canonical":"8080"}
+declaration	/declarations/1	{"index":1,"kind":"const","name":"decimal","declared_type":null,"inferred_type":"number","dependencies":[],"value_path":"/values/decimal"}
+value	/values/decimal	{"category":"number","type":"number","lexeme":"3.14","canonical":"3.14"}
+declaration	/declarations/2	{"index":2,"kind":"const","name":"negative","declared_type":null,"inferred_type":"number","dependencies":[],"value_path":"/values/negative"}
+value	/values/negative	{"category":"number","type":"number","lexeme":"-10.5","canonical":"-10.5"}
+declaration	/declarations/3	{"index":3,"kind":"const","name":"offset","declared_type":null,"inferred_type":"number","dependencies":[],"value_path":"/values/offset"}
+value	/values/offset	{"category":"number","type":"number","lexeme":"-42","canonical":"-42"}
+declaration	/declarations/4	{"index":4,"kind":"const","name":"large","declared_type":null,"inferred_type":"number","dependencies":[],"value_path":"/values/large"}
+value	/values/large	{"category":"number","type":"number","lexeme":"999999999999.999","canonical":"999999999999.999"}
+declaration	/declarations/5	{"index":5,"kind":"const","name":"scientific","declared_type":null,"inferred_type":"number","dependencies":[],"value_path":"/values/scientific"}
+value	/values/scientific	{"category":"number","type":"number","lexeme":"1e6","canonical":"1000000"}
+declaration	/declarations/6	{"index":6,"kind":"const","name":"single","declared_type":"float32","inferred_type":"float32","dependencies":[],"value_path":"/values/single"}
+value	/values/single	{"category":"number","type":"float32","declared_type":"float32","lexeme":"3.14","canonical":"3.14"}

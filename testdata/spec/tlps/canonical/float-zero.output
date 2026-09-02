@@ -1,0 +1,2 @@
+const value: float64 = 0;
+const other: float32 = 0;

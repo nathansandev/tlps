@@ -13,6 +13,84 @@ type Number string
 // String returns the original number spelling.
 func (n Number) String() string { return string(n) }
 
+// Equal compares mathematical values and deliberately ignores source
+// spelling, separators, exponent case, and signed zero.
+func (n Number) Equal(other Number) bool {
+	a, errA := numberRat(string(n))
+	b, errB := numberRat(string(other))
+	return errA == nil && errB == nil && a.Cmp(b) == 0
+}
+
+// IsIntegral reports whether the exact value has no fractional component.
+func (n Number) IsIntegral() bool {
+	r, err := numberRat(string(n))
+	return err == nil && r.IsInt()
+}
+
+// Rational returns a copy of the exact mathematical value.
+func (n Number) Rational() (*big.Rat, error) {
+	r, err := numberRat(string(n))
+	if err != nil {
+		return nil, err
+	}
+	return new(big.Rat).Set(r), nil
+}
+
+// Canonical returns a normalized base-10 spelling of the exact value.
+func (n Number) Canonical() (string, error) {
+	r, err := numberRat(string(n))
+	if err != nil {
+		return "", err
+	}
+	if r.Sign() == 0 {
+		return "0", nil
+	}
+	den := new(big.Int).Set(r.Denom())
+	two, five := 0, 0
+	for new(big.Int).Mod(den, big.NewInt(2)).Sign() == 0 {
+		den.Quo(den, big.NewInt(2))
+		two++
+	}
+	for new(big.Int).Mod(den, big.NewInt(5)).Sign() == 0 {
+		den.Quo(den, big.NewInt(5))
+		five++
+	}
+	if den.Cmp(big.NewInt(1)) != 0 {
+		return "", strconv.ErrRange
+	}
+	// Scale the numerator to an integer decimal. The denominator of a TLPS
+	// decimal is always a power of ten, so this multiplication is exact.
+	numerator := new(big.Int).Set(r.Num())
+	scale := two
+	if five > scale {
+		scale = five
+	}
+	for i := two; i < scale; i++ {
+		numerator.Mul(numerator, big.NewInt(2))
+	}
+	for i := five; i < scale; i++ {
+		numerator.Mul(numerator, big.NewInt(5))
+	}
+	negative := numerator.Sign() < 0
+	digits := numerator.Abs(numerator).String()
+	if scale == 0 {
+		if negative {
+			return "-" + digits, nil
+		}
+		return digits, nil
+	}
+	if len(digits) <= scale {
+		digits = strings.Repeat("0", scale-len(digits)+1) + digits
+	}
+	point := len(digits) - scale
+	result := digits[:point] + "." + digits[point:]
+	result = strings.TrimRight(strings.TrimRight(result, "0"), ".")
+	if negative {
+		result = "-" + result
+	}
+	return result, nil
+}
+
 // Int64 parses an integer number without a floating-point intermediary.
 func (n Number) Int64() (int64, error) {
 	rat, err := numberRat(string(n))
@@ -37,6 +115,16 @@ func (n Number) Float64() (float64, error) {
 		return 0, strconv.ErrSyntax
 	}
 	return strconv.ParseFloat(strings.ReplaceAll(string(n), "_", ""), 64)
+}
+
+// Float32 converts using the host implementation's IEEE binary32 round-to-
+// nearest, ties-to-even conversion.
+func (n Number) Float32() (float32, error) {
+	if !validNumberLexeme(string(n)) {
+		return 0, strconv.ErrSyntax
+	}
+	v, err := strconv.ParseFloat(strings.ReplaceAll(string(n), "_", ""), 32)
+	return float32(v), err
 }
 
 func numberRat(s string) (*big.Rat, error) {

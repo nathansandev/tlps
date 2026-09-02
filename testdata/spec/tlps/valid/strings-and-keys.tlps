@@ -1,0 +1,8 @@
+const escaped = "quote: \" slash \\ line\n tab\t snowman \u263a";
+const unicode = "café → 🌷";
+const object = {
+    regular: "value",
+    "default": "reserved",
+    "lib-a": "hyphenated",
+    "こんにちは": "unicode key",
+};

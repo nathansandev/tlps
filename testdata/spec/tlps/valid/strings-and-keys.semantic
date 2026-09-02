@@ -1,0 +1,11 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":["escaped","unicode","object"],"default":null}
+declaration	/declarations/0	{"index":0,"kind":"const","name":"escaped","declared_type":null,"inferred_type":"string","dependencies":[],"value_path":"/values/escaped"}
+value	/values/escaped	{"category":"string","type":"string","value":"quote: \" slash \\ line\n tab\t snowman ☺"}
+declaration	/declarations/1	{"index":1,"kind":"const","name":"unicode","declared_type":null,"inferred_type":"string","dependencies":[],"value_path":"/values/unicode"}
+value	/values/unicode	{"category":"string","type":"string","value":"café → 🌷"}
+declaration	/declarations/2	{"index":2,"kind":"const","name":"object","declared_type":null,"inferred_type":"map<string>","dependencies":[],"value_path":"/values/object"}
+value	/values/object	{"category":"object","type":"map<string>","keys":["regular","default","lib-a","こんにちは"],"mixed":false}
+value	/values/object/regular	{"category":"string","type":"string","value":"value"}
+value	/values/object/default	{"category":"string","type":"string","value":"reserved"}
+value	/values/object/lib-a	{"category":"string","type":"string","value":"hyphenated"}
+value	/values/object/こんにちは	{"category":"string","type":"string","value":"unicode key"}

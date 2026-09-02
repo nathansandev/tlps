@@ -1,0 +1,27 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":["host","port","enabled","disabled","nothing","ratio","features","server"],"default":null}
+declaration	/declarations/0	{"index":0,"kind":"const","name":"host","declared_type":null,"inferred_type":"string","dependencies":[],"value_path":"/values/host"}
+value	/values/host	{"category":"string","type":"string","value":"localhost"}
+declaration	/declarations/1	{"index":1,"kind":"const","name":"port","declared_type":null,"inferred_type":"number","dependencies":[],"value_path":"/values/port"}
+value	/values/port	{"category":"number","type":"number","lexeme":"8080","canonical":"8080"}
+declaration	/declarations/2	{"index":2,"kind":"const","name":"enabled","declared_type":null,"inferred_type":"bool","dependencies":[],"value_path":"/values/enabled"}
+value	/values/enabled	{"category":"bool","type":"bool","value":true}
+declaration	/declarations/3	{"index":3,"kind":"const","name":"disabled","declared_type":null,"inferred_type":"bool","dependencies":[],"value_path":"/values/disabled"}
+value	/values/disabled	{"category":"bool","type":"bool","value":false}
+declaration	/declarations/4	{"index":4,"kind":"const","name":"nothing","declared_type":null,"inferred_type":"null","dependencies":[],"value_path":"/values/nothing"}
+value	/values/nothing	{"category":"null","type":"null"}
+declaration	/declarations/5	{"index":5,"kind":"const","name":"ratio","declared_type":null,"inferred_type":"number","dependencies":[],"value_path":"/values/ratio"}
+value	/values/ratio	{"category":"number","type":"number","lexeme":"-1_000.50e-1","canonical":"-100.05"}
+declaration	/declarations/6	{"index":6,"kind":"const","name":"features","declared_type":null,"inferred_type":"array<string>","dependencies":[],"value_path":"/values/features"}
+value	/values/features	{"category":"array","type":"array<string>","length":3,"mixed":false}
+value	/values/features/0	{"category":"string","type":"string","value":"auth"}
+value	/values/features/1	{"category":"string","type":"string","value":"logging"}
+value	/values/features/2	{"category":"string","type":"string","value":"metrics"}
+declaration	/declarations/7	{"index":7,"kind":"const","name":"server","declared_type":null,"inferred_type":"map<any>","dependencies":[],"value_path":"/values/server"}
+value	/values/server	{"category":"object","type":"map<any>","keys":["host","port","tls","default","lib-a"],"mixed":true}
+value	/values/server/host	{"category":"string","type":"string","value":"localhost"}
+value	/values/server/port	{"category":"number","type":"number","lexeme":"8080","canonical":"8080"}
+value	/values/server/tls	{"category":"object","type":"map<any>","keys":["enabled","cert"],"mixed":true}
+value	/values/server/tls/enabled	{"category":"bool","type":"bool","value":true}
+value	/values/server/tls/cert	{"category":"string","type":"string","value":"/etc/tls.pem"}
+value	/values/server/default	{"category":"string","type":"string","value":"r--"}
+value	/values/server/lib-a	{"category":"string","type":"string","value":"1.0.0"}

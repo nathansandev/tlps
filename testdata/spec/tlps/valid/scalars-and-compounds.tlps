@@ -1,0 +1,15 @@
+/* Scalar and compound values, including trailing commas. */
+const host = "localhost";
+const port = 8080;
+const enabled = true;
+const disabled = false;
+const nothing = null;
+const ratio = -1_000.50e-1;
+const features = ["auth", "logging", "metrics",];
+const server = {
+    host: "localhost",
+    port: 8080,
+    tls: { enabled: true, cert: "/etc/tls.pem" },
+    "default": "r--",
+    "lib-a": "1.0.0",
+};

@@ -1,0 +1,25 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":["mode","backup","primary","selected"],"default":"selected"}
+schema	/types/Port	{"kind":"alias","name":"Port","underlying":"uint16","identity":"alias:Port"}
+schema	/types/Server	{"kind":"struct","name":"Server","identity":"struct:Server","fields":["host","port"]}
+field	/types/Server/fields/host	{"name":"host","type":"string","required":false,"optional":false,"has_default":true,"default":{"category":"string","value":"localhost"}}
+field	/types/Server/fields/port	{"name":"port","type":"Port","required":false,"optional":false,"has_default":true,"default":{"category":"number","lexeme":"80","canonical":"80"}}
+schema	/types/Mode	{"kind":"enum","name":"Mode","backing":"string","identity":"enum:Mode","members":["dev","prod"]}
+enum-member	/types/Mode/members/0	{"name":"dev","value":{"category":"string","value":"dev"}}
+enum-member	/types/Mode/members/1	{"name":"prod","value":{"category":"string","value":"prod"}}
+declaration	/declarations/0	{"index":0,"kind":"type","name":"Port","declared_type":"uint16","inferred_type":"Port","dependencies":[]}
+declaration	/declarations/1	{"index":1,"kind":"struct","name":"Server","declared_type":null,"inferred_type":"Server","dependencies":[]}
+declaration	/declarations/2	{"index":2,"kind":"enum","name":"Mode","declared_type":"string","inferred_type":"Mode","dependencies":[]}
+declaration	/declarations/3	{"index":3,"kind":"const","name":"mode","declared_type":"Mode","inferred_type":"Mode","dependencies":[],"value_path":"/values/mode"}
+value	/values/mode	{"category":"string","type":"Mode","declared_type":"Mode","enum":"Mode","member":"dev","value":"dev"}
+declaration	/declarations/4	{"index":4,"kind":"const","name":"backup","declared_type":null,"inferred_type":"Server","dependencies":[],"value_path":"/values/backup"}
+value	/values/backup	{"category":"object","type":"Server","struct":"Server","forced":false,"keys":["host","port"],"absent_fields":[]}
+value	/values/backup/host	{"category":"string","type":"string","value":"localhost"}
+value	/values/backup/port	{"category":"number","type":"Port","declared_type":"Port","lexeme":"81","canonical":"81"}
+declaration	/declarations/5	{"index":5,"kind":"const","name":"primary","declared_type":null,"inferred_type":"Server","dependencies":[],"value_path":"/values/primary"}
+value	/values/primary	{"category":"object","type":"Server","struct":"Server","forced":true,"keys":["host","port","extra"],"absent_fields":[]}
+value	/values/primary/host	{"category":"string","type":"string","value":"edge"}
+value	/values/primary/port	{"category":"number","type":"Port","declared_type":"Port","lexeme":"80","canonical":"80"}
+value	/values/primary/extra	{"category":"bool","type":"bool","value":true,"extra":true}
+declaration	/declarations/6	{"index":6,"kind":"const","name":"selected","declared_type":null,"inferred_type":"Server","dependencies":["primary"],"reference":"primary","value_path":"/values/selected"}
+value	/values/selected	{"category":"object","type":"Server","struct":"Server","provenance":"const reference","reference":"primary","keys":["host","port","extra"]}
+declaration	/declarations/7	{"index":7,"kind":"default","name":"selected","dependencies":["selected"]}

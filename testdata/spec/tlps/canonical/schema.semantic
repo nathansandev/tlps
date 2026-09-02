@@ -1,0 +1,17 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":["server"],"default":"server"}
+schema	/types/Port	{"kind":"alias","name":"Port","underlying":"uint16","identity":"alias:Port"}
+schema	/types/Server	{"kind":"struct","name":"Server","identity":"struct:Server","fields":["port","host"]}
+field	/types/Server/fields/port	{"name":"port","type":"Port","required":false,"optional":false,"has_default":true,"default":{"category":"number","lexeme":"80","canonical":"80"}}
+field	/types/Server/fields/host	{"name":"host","type":"string","required":false,"optional":false,"has_default":true,"default":{"category":"string","value":"localhost"}}
+schema	/types/Mode	{"kind":"enum","name":"Mode","backing":"string","identity":"enum:Mode","members":["dev","prod"]}
+enum-member	/types/Mode/members/0	{"name":"dev","value":{"category":"string","value":"dev"}}
+enum-member	/types/Mode/members/1	{"name":"prod","value":{"category":"string","value":"prod"}}
+declaration	/declarations/0	{"index":0,"kind":"type","name":"Port","declared_type":"uint16","inferred_type":"Port","dependencies":[]}
+declaration	/declarations/1	{"index":1,"kind":"struct","name":"Server","declared_type":null,"inferred_type":"Server","dependencies":[]}
+declaration	/declarations/2	{"index":2,"kind":"enum","name":"Mode","declared_type":"string","inferred_type":"Mode","dependencies":[]}
+declaration	/declarations/3	{"index":3,"kind":"const","name":"server","declared_type":null,"inferred_type":"Server","dependencies":[],"value_path":"/values/server"}
+value	/values/server	{"category":"object","type":"Server","struct":"Server","forced":true,"keys":["port","host","extra"],"absent_fields":[]}
+value	/values/server/port	{"category":"number","type":"Port","declared_type":"Port","lexeme":"80","canonical":"80"}
+value	/values/server/host	{"category":"string","type":"string","value":"edge"}
+value	/values/server/extra	{"category":"bool","type":"bool","value":true,"extra":true}
+declaration	/declarations/4	{"index":4,"kind":"default","name":"server","dependencies":["server"]}

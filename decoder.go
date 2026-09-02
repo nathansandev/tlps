@@ -14,10 +14,18 @@ const maxFieldMapCacheSize = 128
 
 // structDefinition holds the schema of a user-defined struct.
 type structDefinition struct {
-	name     string                      // Struct name (e.g., "Weapon")
-	defaults map[string]*positionedValue // Default values per field
-	fieldPos map[string]token.Position
-	fields   []string // Fields in declaration order.
+	name      string                      // Struct name (e.g., "Weapon")
+	defaults  map[string]*positionedValue // Default values per field
+	fieldPos  map[string]token.Position
+	fields    []string // Fields in declaration order.
+	fieldDefs map[string]*fieldDefinition
+}
+
+type fieldDefinition struct {
+	name         string
+	typ          *Type
+	defaultValue *positionedValue
+	required     bool
 }
 
 // structRegistry tracks all struct definitions declared in a single tlps file.
@@ -47,7 +55,7 @@ func (r *structRegistry) add(def *structDefinition) {
 
 // hasField returns true if the named struct has a field with the given name.
 func (d *structDefinition) hasField(name string) bool {
-	_, ok := d.defaults[name]
+	_, ok := d.fieldDefs[name]
 	return ok
 }
 
@@ -66,15 +74,29 @@ const (
 // values can be shared by references, while every node and object key retains
 // its source position for later typed-decoding diagnostics.
 type positionedValue struct {
-	kind       valueKind
-	pos        token.Position
-	stringVal  string
-	numberVal  Number
-	boolVal    bool
-	array      []*positionedValue
-	object     map[string]*positionedValue
-	keyPos     map[string]token.Position
-	objectKeys []string
+	kind         valueKind
+	pos          token.Position
+	span         SourceSpan
+	stringVal    string
+	numberVal    Number
+	boolVal      bool
+	array        []*positionedValue
+	object       map[string]*positionedValue
+	keyPos       map[string]token.Position
+	objectKeys   []string
+	absentFields []string
+	typ          *Type
+	declaredType *Type
+	dynamicType  *Type
+	forced       bool
+	extra        bool
+	absent       bool
+	provenance   string
+	structName   string
+	enumName     string
+	enumMember   string
+	unionBranch  string
+	floatBits    uint64
 }
 
 type traversalError struct {
@@ -181,24 +203,31 @@ func (e *decodeError) Unwrap() error {
 
 // decoder performs single-pass decoding: tokenize → validate → populate Go value.
 type decoder struct {
-	l              *lexer.Lexer
-	curToken       token.Token
-	peekToken      token.Token
-	errors         []decodeError
-	declared       map[string]bool
-	parsedConsts   map[string]*positionedValue     // Parsed top-level constants.
-	constNames     []string                        // Top-level constants in source order.
-	constPositions map[string]token.Position       // Positions of top-level names.
-	defaultName    string                          // Optional convenience selector.
-	input          string                          // Original input for error context
-	fieldMapCache  map[reflect.Type]map[string]int // Cache for struct field maps
-	structDefs     *structRegistry                 // User-defined struct schemas
-	limits         Limits
-	declarations   int
-	valueNodes     int
-	depth          int
-	budget         *traversalBudget
-	materializer   *materializer
+	l                  *lexer.Lexer
+	curToken           token.Token
+	peekToken          token.Token
+	errors             []decodeError
+	declared           map[string]bool
+	parsedConsts       map[string]*positionedValue     // Parsed top-level constants.
+	constNames         []string                        // Top-level constants in source order.
+	constPositions     map[string]token.Position       // Positions of top-level names.
+	defaultName        string                          // Optional convenience selector.
+	input              string                          // Original input for error context
+	fieldMapCache      map[reflect.Type]map[string]int // Cache for struct field maps
+	structDefs         *structRegistry                 // User-defined struct schemas
+	limits             Limits
+	declarations       int
+	valueNodes         int
+	typeNodes          int
+	depth              int
+	budget             *traversalBudget
+	materializer       *materializer
+	declarationRecords []*Declaration
+	typeRegistry       map[string]*Type
+	typeDepth          int
+	defaultSeen        bool
+	valueDependencies  []string
+	valueRefPos        token.Position
 }
 
 // newDecoder creates a single-pass decoder for the given input.
@@ -214,6 +243,7 @@ func newDecoder(input string) *decoder {
 		input:          input,
 		fieldMapCache:  make(map[reflect.Type]map[string]int),
 		structDefs:     newStructRegistry(),
+		typeRegistry:   make(map[string]*Type),
 		limits:         DefaultLimits(),
 	}
 	d.budget = newTraversalBudget(d.limits)
@@ -298,7 +328,10 @@ func (d *decoder) expectPeek(t token.TokenType) bool {
 }
 
 func isLexerError(tok token.Token) bool {
-	return tok.Type == token.ILLEGAL && strings.HasPrefix(tok.Literal, "unterminated ")
+	if tok.Type != token.ILLEGAL {
+		return false
+	}
+	return strings.HasPrefix(tok.Literal, "unterminated ") || strings.HasPrefix(tok.Literal, "invalid ") || strings.HasPrefix(tok.Literal, "unknown escape") || strings.HasPrefix(tok.Literal, "truncated ") || strings.HasPrefix(tok.Literal, "non-ASCII ") || strings.HasPrefix(tok.Literal, "UTF-8 ") || strings.HasPrefix(tok.Literal, "NUL ")
 }
 
 // parseValue parses a literal value into the immutable positioned tree.
@@ -325,22 +358,24 @@ func (d *decoder) parseValue() (*positionedValue, error) {
 		if len([]byte(d.curToken.Literal)) > d.limits.MaxStringBytes {
 			return nil, d.newDecodeError(d.curToken.Position, "string length exceeds configured limit")
 		}
-		return &positionedValue{kind: valueString, pos: d.curToken.Position, stringVal: d.curToken.Literal}, nil
+		return &positionedValue{kind: valueString, pos: d.curToken.Position, span: SourceSpan{Start: d.curToken.Position, End: d.curToken.Position}, stringVal: d.curToken.Literal}, nil
 	case token.NUMBER:
 		if !validNumberLexeme(d.curToken.Literal) {
 			return nil, d.newDecodeError(d.curToken.Position, "invalid number literal %q", d.curToken.Literal)
 		}
-		return &positionedValue{kind: valueNumber, pos: d.curToken.Position, numberVal: Number(d.curToken.Literal)}, nil
+		return &positionedValue{kind: valueNumber, pos: d.curToken.Position, span: SourceSpan{Start: d.curToken.Position, End: d.curToken.Position}, numberVal: Number(d.curToken.Literal)}, nil
 	case token.BOOLEAN:
-		return &positionedValue{kind: valueBool, pos: d.curToken.Position, boolVal: d.curToken.Literal == "true"}, nil
+		return &positionedValue{kind: valueBool, pos: d.curToken.Position, span: SourceSpan{Start: d.curToken.Position, End: d.curToken.Position}, boolVal: d.curToken.Literal == "true"}, nil
 	case token.NULL:
-		return &positionedValue{kind: valueNull, pos: d.curToken.Position}, nil
+		return &positionedValue{kind: valueNull, pos: d.curToken.Position, span: SourceSpan{Start: d.curToken.Position, End: d.curToken.Position}}, nil
 	case token.LBRACK:
 		return d.parseArrayValue()
 	case token.LBRACE:
 		return d.parseObjectValue()
 	case token.IDENT:
 		if value, ok := d.parsedConsts[d.curToken.Literal]; ok {
+			d.valueDependencies = append(d.valueDependencies, d.curToken.Literal)
+			d.valueRefPos = d.curToken.Position
 			return value, nil
 		}
 		// If an IDENT is followed by '{' the user likely tried to
@@ -352,6 +387,9 @@ func (d *decoder) parseValue() (*positionedValue, error) {
 				"unknown struct type '%s' (no struct definition found)",
 				d.curToken.Literal,
 			)
+		}
+		if d.peekIs(token.BANG) {
+			return nil, d.newTaggedError(d.curToken.Position, ErrUnknownStruct, "unknown struct type '%s'", d.curToken.Literal)
 		}
 		return nil, d.newDecodeError(
 			d.curToken.Position,
@@ -372,9 +410,11 @@ func (d *decoder) parseValue() (*positionedValue, error) {
 // parseArrayValue parses an array literal into positioned nodes.
 func (d *decoder) parseArrayValue() (*positionedValue, error) {
 	arr := &positionedValue{kind: valueArray, pos: d.curToken.Position, array: make([]*positionedValue, 0, 4)}
+	arr.span.Start = d.curToken.Position
 	d.nextToken()
 
 	if d.curToken.Type == token.RBRACK {
+		arr.span.End = d.curToken.Position
 		return arr, nil
 	}
 
@@ -406,6 +446,7 @@ func (d *decoder) parseArrayValue() (*positionedValue, error) {
 	if !d.expectPeek(token.RBRACK) {
 		return nil, d.allErrors()
 	}
+	arr.span.End = d.curToken.Position
 
 	return arr, nil
 }
@@ -419,9 +460,11 @@ func (d *decoder) parseObjectValue() (*positionedValue, error) {
 		keyPos:     make(map[string]token.Position, 4),
 		objectKeys: make([]string, 0, 4),
 	}
+	m.span.Start = d.curToken.Position
 	d.nextToken()
 
 	if d.curToken.Type == token.RBRACE {
+		m.span.End = d.curToken.Position
 		return m, nil
 	}
 
@@ -429,7 +472,7 @@ func (d *decoder) parseObjectValue() (*positionedValue, error) {
 		if d.curToken.Type == token.RBRACE {
 			break
 		}
-		if d.curToken.Type != token.IDENT && d.curToken.Type != token.STRING && d.curToken.Type != token.DEFAULT {
+		if d.curToken.Type != token.IDENT && d.curToken.Type != token.STRING {
 			if isLexerError(d.curToken) {
 				return nil, d.newDecodeError(d.curToken.Position, "%s", d.curToken.Literal)
 			}
@@ -473,6 +516,7 @@ func (d *decoder) parseObjectValue() (*positionedValue, error) {
 		}
 		d.nextToken()
 	}
+	m.span.End = d.curToken.Position
 
 	return m, nil
 }
@@ -633,8 +677,9 @@ func (d *decoder) detectStructInstantiation() string {
 		return ""
 	}
 
-	// The token immediately after the identifier must be '{'
-	if !d.peekIs(token.LBRACE) {
+	// Strict form is Name{}, forced form is Name!{}. Trivia is removed by the
+	// lexer, so no other token may intervene.
+	if !d.peekIs(token.LBRACE) && !d.peekIs(token.BANG) {
 		return ""
 	}
 
@@ -657,6 +702,11 @@ func (d *decoder) parseStructInstantiation(structName string) (*positionedValue,
 		)
 	}
 
+	forced := false
+	if d.peekIs(token.BANG) {
+		forced = true
+		d.nextToken()
+	}
 	// Consume '{'
 	if !d.expectPeek(token.LBRACE) {
 		return nil, d.allErrors()
@@ -671,83 +721,120 @@ func (d *decoder) parseStructInstantiation(structName string) (*positionedValue,
 		object:     make(map[string]*positionedValue, len(def.defaults)),
 		keyPos:     make(map[string]token.Position, len(def.defaults)),
 		objectKeys: make([]string, 0, len(def.defaults)),
+		forced:     forced,
+		structName: structName,
+		provenance: "struct instantiation",
 	}
+	result.span.Start = instantiationPos
 	seenFields := make(map[string]struct{})
 	for _, k := range def.fields {
 		v := def.defaults[k]
+		if v == nil {
+			continue
+		}
 		result.object[k] = v
 		result.keyPos[k] = def.fieldPos[k]
 		result.objectKeys = append(result.objectKeys, k)
 	}
 
-	// Empty instantiation: StructName{}
-	if d.curToken.Type == token.RBRACE {
-		return result, nil
-	}
-
-	// Parse field overrides
-	for {
-		// Expect field name
-		if d.curToken.Type != token.IDENT {
-			if isLexerError(d.curToken) {
-				return nil, d.newDecodeError(d.curToken.Position, "%s", d.curToken.Literal)
+	// Parse field overrides. An empty body is a valid strict or forced
+	// instantiation and still must satisfy required-field rules.
+	if d.curToken.Type != token.RBRACE {
+		for {
+			// Expect field name
+			if d.curToken.Type != token.IDENT && d.curToken.Type != token.STRING {
+				if isLexerError(d.curToken) {
+					return nil, d.newDecodeError(d.curToken.Position, "%s", d.curToken.Literal)
+				}
+				return nil, d.newDecodeError(
+					d.curToken.Position,
+					"expected field name in struct instantiation, got %s",
+					d.curToken.Type,
+				)
 			}
-			return nil, d.newDecodeError(
-				d.curToken.Position,
-				"expected field name in struct instantiation, got %s",
-				d.curToken.Type,
-			)
-		}
-		fieldName := d.curToken.Literal
-		fieldPos := d.curToken.Position
-		if _, seen := seenFields[fieldName]; seen {
-			return nil, d.newTaggedError(d.curToken.Position, ErrDuplicateField, "duplicate field '%s' in struct '%s'", fieldName, structName)
-		}
-		seenFields[fieldName] = struct{}{}
+			fieldName := d.curToken.Literal
+			fieldPos := d.curToken.Position
+			if _, seen := seenFields[fieldName]; seen {
+				return nil, d.newTaggedError(d.curToken.Position, ErrDuplicateField, "duplicate field '%s' in struct '%s'", fieldName, structName)
+			}
+			seenFields[fieldName] = struct{}{}
 
-		// Validate the field is defined in the struct schema
-		if !def.hasField(fieldName) {
-			return nil, d.newTaggedError(
-				d.curToken.Position,
-				ErrUnknownField,
-				"field '%s' not defined in struct '%s'",
-				fieldName,
-				structName,
-			)
-		}
+			// Validate the field is defined in the struct schema
+			if !def.hasField(fieldName) && !forced {
+				return nil, d.newTaggedError(
+					d.curToken.Position,
+					ErrUnknownField,
+					"field '%s' not defined in struct '%s'",
+					fieldName,
+					structName,
+				)
+			}
 
-		// Expect '='
-		if !d.expectPeek(token.ASSIGN) {
-			return nil, d.allErrors()
-		}
-		d.nextToken() // move past '='
+			// Expect '='
+			if !d.expectPeek(token.ASSIGN) {
+				return nil, d.allErrors()
+			}
+			d.nextToken() // move past '='
 
-		// Parse the field value (recursively supports nested struct
-		// instantiation, arrays, maps, and literals)
-		value, err := d.parseValue()
-		if err != nil {
-			return nil, err
-		}
+			// Parse the field value (recursively supports nested struct
+			// instantiation, arrays, maps, and literals)
+			value, err := d.parseValue()
+			if err != nil {
+				return nil, err
+			}
+			if field := def.fieldDefs[fieldName]; field != nil && field.typ != nil {
+				value = copyValueTree(value)
+				if err := d.validateValue(value, field.typ); err != nil {
+					return nil, err
+				}
+			}
+			if !def.hasField(fieldName) {
+				// Forced extras infer their precise type; empty extra
+				// collections fail because no schema context exists.
+				if err := d.inferValue(value); err != nil {
+					return nil, err
+				}
+				value = shallowValue(value)
+				value.extra = true
+			}
 
-		if _, exists := result.object[fieldName]; !exists {
-			result.objectKeys = append(result.objectKeys, fieldName)
-		}
-		result.object[fieldName] = value
-		result.keyPos[fieldName] = fieldPos
+			if _, exists := result.object[fieldName]; !exists {
+				result.objectKeys = append(result.objectKeys, fieldName)
+			}
+			result.object[fieldName] = value
+			result.keyPos[fieldName] = fieldPos
 
-		// Expect ',' (continuation) or '}' (end)
-		if d.peekIs(token.RBRACE) {
-			d.nextToken() // move to '}'
-			break
-		}
-		if !d.expectPeek(token.COMMA) {
-			return nil, d.allErrors()
-		}
-		d.nextToken() // move past ',' to the next field or '}'
+			// Expect ',' (continuation) or '}' (end)
+			if d.peekIs(token.RBRACE) {
+				d.nextToken() // move to '}'
+				break
+			}
+			if !d.expectPeek(token.COMMA) {
+				return nil, d.allErrors()
+			}
+			d.nextToken() // move past ',' to the next field or '}'
 
-		// Allow trailing comma
-		if d.curToken.Type == token.RBRACE {
-			break
+			// Allow trailing comma
+			if d.curToken.Type == token.RBRACE {
+				break
+			}
+		}
+	}
+	result.span.End = d.curToken.Position
+
+	// Enforce required fields in schema order. Force admits unknown fields
+	// only; it never waives required fields or converts absence to null.
+	for _, name := range def.fields {
+		field := def.fieldDefs[name]
+		if field.required {
+			if _, seen := seenFields[name]; !seen {
+				return nil, d.newTaggedError(instantiationPos, ErrMissingRequiredField, "missing required field %q in struct %s", name, structName)
+			}
+		}
+		if field.defaultValue == nil && effectiveOptional(field.typ) {
+			if _, seen := seenFields[name]; !seen {
+				result.absentFields = append(result.absentFields, name)
+			}
 		}
 	}
 
@@ -771,7 +858,10 @@ func (d *decoder) parseStructDefinition() error {
 	}
 	structName := d.curToken.Literal
 	structPos := d.curToken.Position
-	if len([]byte(structName)) > d.limits.MaxStringBytes {
+	if isReservedTypeName(structName) {
+		return d.newDecodeError(structPos, "struct name %q conflicts with builtin type", structName)
+	}
+	if len([]byte(structName)) > d.limits.MaxStringBytes || len([]byte(structName)) > d.limits.MaxIdentifierBytes {
 		return d.newDecodeError(structPos, "struct name length exceeds configured limit")
 	}
 
@@ -801,27 +891,43 @@ func (d *decoder) parseStructDefinition() error {
 	if !d.expectPeek(token.LBRACE) {
 		return d.allErrors()
 	}
+	structType := namedType(TypeStruct, structName, nil)
+	d.typeRegistry[structName] = structType
+	d.declared[structName] = true
+	// The provisional descriptor is visible only to the fields of this
+	// declaration. A failed declaration publishes nothing: the descriptor
+	// and the reserved name are withdrawn so later declarations cannot
+	// reference an invalid struct.
+	published := false
+	defer func() {
+		if !published {
+			delete(d.typeRegistry, structName)
+			delete(d.declared, structName)
+		}
+	}()
+	d.valueDependencies = nil
 	// Move into the body (current token = first token after '{')
 	d.nextToken()
 
 	def := &structDefinition{
-		name:     structName,
-		defaults: make(map[string]*positionedValue),
-		fieldPos: make(map[string]token.Position),
-		fields:   make([]string, 0),
+		name:      structName,
+		defaults:  make(map[string]*positionedValue),
+		fieldPos:  make(map[string]token.Position),
+		fields:    make([]string, 0),
+		fieldDefs: make(map[string]*fieldDefinition),
 	}
 
 	// Empty struct body: { }
 	if d.curToken.Type == token.RBRACE {
 		d.structDefs.add(def)
-		// Mark struct name as reserved so a const can't reuse it later
-		d.declared[structName] = true
+		d.addDeclaration(&Declaration{kind: DeclarationStruct, name: structName, span: SourceSpan{Start: structPos, End: d.curToken.Position}, structDef: def, inferredType: structType, dependencies: append([]string(nil), d.valueDependencies...)})
+		published = true
 		return nil
 	}
 
 	// Parse field definitions
 	for d.curToken.Type != token.RBRACE {
-		if len(def.defaults) >= d.limits.MaxStructFields {
+		if len(def.fields) >= d.limits.MaxStructFields {
 			return d.newDecodeError(d.curToken.Position, "struct field limit exceeded")
 		}
 		// Expect field name
@@ -837,7 +943,7 @@ func (d *decoder) parseStructDefinition() error {
 		}
 		fieldName := d.curToken.Literal
 		fieldPos := d.curToken.Position
-		if len([]byte(fieldName)) > d.limits.MaxStringBytes {
+		if len([]byte(fieldName)) > d.limits.MaxStringBytes || len([]byte(fieldName)) > d.limits.MaxIdentifierBytes {
 			return d.newDecodeError(fieldPos, "struct field name length exceeds configured limit")
 		}
 
@@ -852,22 +958,65 @@ func (d *decoder) parseStructDefinition() error {
 			)
 		}
 
-		// Expect '='
-		if !d.expectPeek(token.ASSIGN) {
-			return d.allErrors()
+		var fieldType *Type
+		if d.peekIs(token.COLON) {
+			d.nextToken()
+			if !d.advanceTypeStart() {
+				return d.allErrors()
+			}
+			var err error
+			fieldType, err = d.parseTypeExpression()
+			if err != nil {
+				return err
+			}
+		} else if !d.peekIs(token.ASSIGN) {
+			return d.newDecodeError(d.peekToken.Position, "expected ':' with type or '=' with default after struct field")
 		}
-		d.nextToken() // move past '=' into the default value
-
-		// Parse default value (any literal: string, number, bool, null,
-		// array, object, or nested struct instantiation)
-		defaultValue, err := d.parseValue()
-		if err != nil {
-			return err
+		var defaultValue *positionedValue
+		if d.peekIs(token.ASSIGN) {
+			if fieldType != nil && effectiveOptional(fieldType) {
+				return d.newTaggedError(fieldPos, ErrInvalidOptionalDefault, "optional field %q cannot have a default", fieldName)
+			}
+			d.nextToken()
+			d.nextToken()
+			var err error
+			defaultValue, err = d.parseValue()
+			if err != nil {
+				return err
+			}
+			if fieldType != nil {
+				defaultValue = copyValueTree(defaultValue)
+				if err := d.validateValue(defaultValue, fieldType); err != nil {
+					return err
+				}
+			} else {
+				if err := d.inferValue(defaultValue); err != nil {
+					return err
+				}
+				fieldType = defaultValue.typ
+			}
+		} else {
+			if fieldType == nil {
+				return d.newDecodeError(fieldPos, "struct field must have a type or default")
+			}
+			if fieldType.kind == TypeOptional {
+				// optional is meaningful as a field presence rule, not as a
+				// value category. It is retained on the field descriptor.
+			}
 		}
-
+		if fieldType != nil && fieldType.kind == TypeOptional && fieldType.args[0].kind == TypeOptional {
+			return d.newTaggedError(fieldPos, ErrInvalidOptional, "optional cannot contain optional")
+		}
+		if fieldType != nil && invalidOptionalNested(fieldType) {
+			return d.newTaggedError(fieldPos, ErrInvalidOptional, "optional is only valid as the effective outer type of a struct field")
+		}
+		if fieldType != nil && unguardedSelfReference(fieldType, structName) {
+			return d.newTaggedError(fieldPos, ErrUnguardedRecursion, "unguarded self-reference to struct %s in field %q", structName, fieldName)
+		}
 		def.defaults[fieldName] = defaultValue
 		def.fieldPos[fieldName] = fieldPos
 		def.fields = append(def.fields, fieldName)
+		def.fieldDefs[fieldName] = &fieldDefinition{name: fieldName, typ: fieldType, defaultValue: defaultValue, required: defaultValue == nil && !effectiveOptional(fieldType)}
 
 		// Expect ';' (continuation) or '}' (end of definition)
 		if d.peekIs(token.SEMICOLON) {
@@ -876,6 +1025,10 @@ func (d *decoder) parseStructDefinition() error {
 		} else if d.peekIs(token.RBRACE) {
 			d.nextToken() // move to '}'
 			break
+		} else if d.peekIs(token.IDENT) {
+			// Semicolons are optional. A following identifier begins the
+			// next field because a field production is complete here.
+			d.nextToken()
 		} else {
 			return d.newDecodeError(
 				d.curToken.Position,
@@ -887,8 +1040,8 @@ func (d *decoder) parseStructDefinition() error {
 
 	// Register the definition
 	d.structDefs.add(def)
-	// Mark struct name as reserved so a const can't reuse it later
-	d.declared[structName] = true
+	d.addDeclaration(&Declaration{kind: DeclarationStruct, name: structName, span: SourceSpan{Start: structPos, End: d.curToken.Position}, structDef: def, inferredType: structType, dependencies: append([]string(nil), d.valueDependencies...)})
+	published = true
 	return nil
 }
 
@@ -903,8 +1056,11 @@ func (d *decoder) parseConstToMap() error {
 	}
 	name := d.curToken.Literal
 	namePos := d.curToken.Position
-	if len([]byte(name)) > d.limits.MaxStringBytes {
+	if len([]byte(name)) > d.limits.MaxStringBytes || len([]byte(name)) > d.limits.MaxIdentifierBytes {
 		return d.newDecodeError(namePos, "const name length exceeds configured limit")
+	}
+	if isReservedTypeName(name) {
+		return d.newDecodeError(namePos, "const name %q conflicts with builtin type", name)
 	}
 
 	// If a struct with this name was declared earlier, surface a
@@ -919,27 +1075,74 @@ func (d *decoder) parseConstToMap() error {
 	}
 
 	if d.declared[name] {
-		return d.newDecodeError(
+		return d.newTaggedError(
 			d.curToken.Position,
+			ErrDuplicateDeclaration,
 			"duplicate const declaration: %s",
 			name,
 		)
 	}
 	d.declared[name] = true
 
+	d.valueDependencies = nil
+	var declaredType *Type
+	var inferredType *Type
+	if d.peekIs(token.COLON) {
+		d.nextToken()
+		if !d.advanceTypeStart() {
+			return d.allErrors()
+		}
+		var err error
+		declaredType, err = d.parseTypeExpression()
+		if err != nil {
+			return err
+		}
+		if effectiveOptional(declaredType) {
+			return d.newTaggedError(namePos, ErrInvalidOptional, "optional type is only valid for struct fields")
+		}
+		if invalidOptionalNested(declaredType) {
+			return d.newTaggedError(namePos, ErrInvalidOptional, "optional is only valid as the effective outer type of a struct field")
+		}
+	}
 	if !d.expectPeek(token.ASSIGN) {
 		return d.allErrors()
 	}
 	d.nextToken()
 
+	valueStartPos := d.curToken.Position
 	value, err := d.parseValue()
 	if err != nil {
 		return err
+	}
+	// A value expression that begins with a reference token is a direct
+	// const reference. Its reference-site position is retained on the
+	// declaration record without mutating the shared referenced node.
+	var refPos token.Position
+	if d.valueRefPos == valueStartPos {
+		refPos = valueStartPos
+	}
+	if declaredType != nil {
+		if err := d.inferValue(value); err != nil && value.kind != valueArray && value.kind != valueObject {
+			return err
+		}
+		inferredType = value.typ
+		value = copyValueTree(value)
+		if err := d.validateValue(value, declaredType); err != nil {
+			return err
+		}
+	} else if err := d.inferValue(value); err != nil {
+		return err
+	} else {
+		inferredType = value.typ
 	}
 
 	d.parsedConsts[name] = value
 	d.constPositions[name] = namePos
 	d.constNames = append(d.constNames, name)
+	d.addConstDeclaration(name, namePos, declaredType, inferredType, value, refPos)
+	if len(d.declarationRecords) > 0 {
+		d.declarationRecords[len(d.declarationRecords)-1].dependencies = append([]string(nil), d.valueDependencies...)
+	}
 	return nil
 }
 
@@ -957,13 +1160,14 @@ func (d *decoder) parseDefault() error {
 	}
 
 	targetName := d.curToken.Literal
-	if len([]byte(targetName)) > d.limits.MaxStringBytes {
+	if len([]byte(targetName)) > d.limits.MaxStringBytes || len([]byte(targetName)) > d.limits.MaxIdentifierBytes {
 		return d.newDecodeError(d.curToken.Position, "default name length exceeds configured limit")
 	}
 	if _, exists := d.parsedConsts[targetName]; !exists {
 		return d.newDecodeError(d.curToken.Position, "default target '%s' must name a previous const", targetName)
 	}
 	d.defaultName = targetName
+	d.addDeclaration(&Declaration{kind: DeclarationDefault, name: targetName, span: SourceSpan{Start: d.curToken.Position, End: d.curToken.Position}, dependencies: []string{targetName}})
 	return nil
 }
 
@@ -1072,6 +1276,9 @@ func (d *decoder) setNumber(pos token.Position, rv reflect.Value, value Number) 
 		parsed, err := value.Float64()
 		if err != nil || rv.OverflowFloat(parsed) {
 			return d.newDecodeError(pos, "number %q does not fit in %s", value, rv.Type())
+		}
+		if parsed == 0 {
+			parsed = 0
 		}
 		rv.SetFloat(parsed)
 		return nil

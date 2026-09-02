@@ -1,0 +1,3 @@
+const base = { value: 1 };
+const alias = base;
+default alias;

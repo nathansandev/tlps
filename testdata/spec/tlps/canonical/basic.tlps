@@ -1,0 +1,4 @@
+// Formatting and quoted bare keys are normalized by Document.Marshal.
+const z = { "b": 2, a: 1, };
+const a = 1_000e-2;
+const flag = true

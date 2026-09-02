@@ -1,0 +1,6 @@
+struct Node {
+    value: int64
+    next: optional<Node>
+}
+const root = Node{value = 1};
+const child = Node{value = 2, next = Node{value = 3}};

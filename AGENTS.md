@@ -55,7 +55,7 @@ tlps (TulipScript Schema) is a declarative, schema-driven data format parser for
 - **encoding/json familiarity**: The public API retains familiar `Unmarshal`, `Marshal`, `NewDecoder`/`Decoder`, and `NewEncoder`/`Encoder` entry points, with explicit document and named-value APIs.
 - **Single-pass declarations**: Struct definitions and referenced constants must appear before the declarations that use them.
 - **Exact numbers**: Numeric lexemes are preserved as `Number` values and converted directly to signed, unsigned, or floating targets with overflow and fraction checks.
-- **Unicode-first lexer**: Full Unicode identifier support (emoji, CJK, etc.) with explicit exclusion of Unicode digits from 20+ script ranges.
+- **Portable lexer**: UTF-8 strings and source are validated, while identifiers follow the portable ASCII grammar.
 - **Optional semicolons and trailing commas**: Both `const host = "localhost";` and `const host = "localhost"` are accepted. Trailing commas allowed in arrays, maps, and struct instantiations.
 
 ### Dependencies
@@ -121,12 +121,15 @@ The repository has two distinct layers: **project source** (varies per project) 
 ├── token/                  # Token types and definitions for the lexer
 │   └── token.go            # TokenType enum, Token struct, Position, LookupIdent()
 ├── lexer/                  # Hand-written Unicode-aware scanner for .tlps files
-│   └── lexer.go            # Lexer struct, NextToken(), escape sequences, Unicode identifiers
+│   └── lexer.go            # Lexer struct, NextToken(), escape sequences, portable ASCII identifiers
 ├── decoder.go              # Single-pass decoder (const/struct/default parsing, reflect population)
 ├── marshal.go              # Public API (Unmarshal, Marshal, Decoder, Encoder, error types)
+├── document.go             # Parsed document API, named values, defaults, and Builder
+├── limits.go               # Configurable parsing and decoding resource limits
+├── number.go               # Exact numeric lexemes and typed conversions
 ├── errors.go               # Sentinel errors (ErrDuplicateStructDefinition, etc.)
-├── assert_helpers_test.go  # Centralized test helpers (assertUnmarshalOK, assertPositionalError)
-├── tlps_test.go            # Main test suite (1900+ lines, data-driven subtests)
+├── tlps_test.go            # Public API tests and centralized test helpers
+├── fuzz_test.go            # Fuzz coverage for lexer, parser, and marshaler
 ├── go.mod                  # Module definition (zero external dependencies)
 ├── Makefile                # Build, test, lint, fmt, vet, coverage targets
 ├── README.md               # Full documentation with examples
@@ -211,7 +214,7 @@ func TestUnmarshalBasicTypes(t *testing.T) {
 
 ### Test Helpers
 
-Use centralized helpers from `assert_helpers_test.go`:
+Use centralized helpers from `tlps_test.go`:
 
 - `assertUnmarshalOK(t, input, &v)` -- fails on any error
 - `assertUnmarshalError(t, input, &v, sentinel)` -- fails if no error or sentinel mismatch
@@ -366,6 +369,9 @@ Create an issue file in `dev/issues/` if it meets any of these criteria:
 - **Documentation**: Clear comments and docs
 - **Maintainability**: Follow existing patterns
 
+
 ---
 
 Remember: This is a living document. Update it when you discover new patterns or gotchas. Help future agents by documenting your findings.
+
+Last reviewed: 2026-08-28

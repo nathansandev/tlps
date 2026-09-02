@@ -1,0 +1,14 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":["base","copy","list"],"default":"copy"}
+declaration	/declarations/0	{"index":0,"kind":"const","name":"base","declared_type":null,"inferred_type":"map<any>","dependencies":[],"value_path":"/values/base"}
+value	/values/base	{"category":"object","type":"map<any>","keys":["value","label"],"mixed":true}
+value	/values/base/value	{"category":"number","type":"number","lexeme":"1_000","canonical":"1000"}
+value	/values/base/label	{"category":"string","type":"string","value":"base"}
+declaration	/declarations/1	{"index":1,"kind":"const","name":"copy","declared_type":null,"inferred_type":"map<any>","dependencies":["base"],"reference":"base","value_path":"/values/copy"}
+value	/values/copy	{"category":"object","type":"map<any>","reference":"base","provenance":"const reference","keys":["value","label"],"mixed":true}
+value	/values/copy/value	{"category":"number","type":"number","lexeme":"1_000","canonical":"1000"}
+value	/values/copy/label	{"category":"string","type":"string","value":"base"}
+declaration	/declarations/2	{"index":2,"kind":"const","name":"list","declared_type":null,"inferred_type":"array<map<any>>","dependencies":["base","copy"],"value_path":"/values/list"}
+value	/values/list	{"category":"array","type":"array<map<any>>","length":2,"mixed":false}
+value	/values/list/0	{"category":"object","type":"map<any>","reference":"base","keys":["value","label"],"mixed":true}
+value	/values/list/1	{"category":"object","type":"map<any>","reference":"base","keys":["value","label"],"mixed":true}
+declaration	/declarations/3	{"index":3,"kind":"default","name":"copy","dependencies":["copy"]}

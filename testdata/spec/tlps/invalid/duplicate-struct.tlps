@@ -1,0 +1,2 @@
+struct Weapon { name = "" }
+struct Weapon { damage = 0 }

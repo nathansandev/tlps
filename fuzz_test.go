@@ -19,7 +19,10 @@ type fuzzNestedConfig struct {
 // exceed its bounded tokenization loop.
 func FuzzLexer(f *testing.F) {
 	f.Add(`const value = { "lib-a": [1, 2, 3] };`)
+	f.Add(`type Port = uint16; struct Server { port: Port = 80 } const value = Server!{extra = true};`)
+	f.Add(`const value: array<tuple<string, number>> = [["x", 1],];`)
 	f.Add("/* unterminated")
+	f.Add(`"\uD800"`)
 	f.Fuzz(func(t *testing.T, input string) {
 		l := lexer.New(input)
 		for i := 0; i < 10000; i++ {
@@ -36,6 +39,7 @@ func FuzzParseLimitsAndReferences(f *testing.F) {
 	f.Add(`const base = { value: 1 }; const copy = base;`)
 	f.Add(`const a = 1; const b = a; const c = b;`)
 	f.Add(`const config = { nested: { value: 3.5 } };`)
+	f.Add(`enum Mode: string { dev = "dev"; prod = "prod" } const mode: Mode = "dev";`)
 	f.Fuzz(func(t *testing.T, input string) {
 		limits := DefaultLimits()
 		limits.MaxInputBytes = 4096

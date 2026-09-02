@@ -1,0 +1,5 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":[],"default":null}
+schema	/types/Item	{"kind":"struct","name":"Item","identity":"struct:Item","fields":["a","b"]}
+field	/types/Item/fields/a	{"name":"a","type":"number","required":false,"optional":false,"has_default":true,"default":{"category":"number","lexeme":"1","canonical":"1"}}
+field	/types/Item/fields/b	{"name":"b","type":"number","required":false,"optional":false,"has_default":true,"default":{"category":"number","lexeme":"2","canonical":"2"}}
+declaration	/declarations/0	{"index":0,"kind":"struct","name":"Item","declared_type":null,"inferred_type":"Item","dependencies":[]}

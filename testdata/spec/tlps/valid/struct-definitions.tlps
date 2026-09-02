@@ -1,0 +1,9 @@
+struct Empty {};
+struct Point { x = 0; y = 0 };
+struct Weapon { name = ""; damage = 0; rarity = "common"; };
+struct Toggle { enabled = false; };
+struct Maybe { value = null; };
+struct ArrayDefaults { items = [1, 2, 3]; };
+struct MapDefaults { meta = { version: "1.0" }; };
+struct Stats { health = 100; mana = 50; };
+struct Player { name = "Hero"; stats = Stats{}; };

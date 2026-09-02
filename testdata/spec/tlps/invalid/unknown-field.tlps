@@ -1,0 +1,2 @@
+struct Point { x = 0; y = 0 }
+const p = Point{z = 5}

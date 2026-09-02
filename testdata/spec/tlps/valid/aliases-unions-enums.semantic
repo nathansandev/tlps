@@ -1,0 +1,15 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":["label","choice","mode"],"default":null}
+schema	/types/Text	{"kind":"alias","name":"Text","underlying":"string","identity":"alias:Text"}
+schema	/types/Choice	{"kind":"union","name":"Choice","branches":["string","int8"],"identity":"union:Choice"}
+schema	/types/Mode	{"kind":"enum","name":"Mode","backing":"string","identity":"enum:Mode","members":["dev","prod"]}
+enum-member	/types/Mode/members/0	{"name":"dev","value":{"category":"string","value":"dev"}}
+enum-member	/types/Mode/members/1	{"name":"prod","value":{"category":"string","value":"prod"}}
+declaration	/declarations/0	{"index":0,"kind":"type","name":"Text","declared_type":"string","inferred_type":"Text","dependencies":[]}
+declaration	/declarations/1	{"index":1,"kind":"type","name":"Choice","declared_type":"string | int8","inferred_type":"Choice","dependencies":[]}
+declaration	/declarations/2	{"index":2,"kind":"enum","name":"Mode","declared_type":"string","inferred_type":"Mode","dependencies":[]}
+declaration	/declarations/3	{"index":3,"kind":"const","name":"label","declared_type":"Text","inferred_type":"Text","dependencies":[],"value_path":"/values/label"}
+value	/values/label	{"category":"string","type":"Text","declared_type":"Text","value":"ready"}
+declaration	/declarations/4	{"index":4,"kind":"const","name":"choice","declared_type":"Choice","inferred_type":"Choice","dependencies":[],"value_path":"/values/choice"}
+value	/values/choice	{"category":"string","type":"Choice","declared_type":"Choice","dynamic_type":"string","union_branch":"string","value":"text"}
+declaration	/declarations/5	{"index":5,"kind":"const","name":"mode","declared_type":"Mode","inferred_type":"Mode","dependencies":[],"value_path":"/values/mode"}
+value	/values/mode	{"category":"string","type":"Mode","declared_type":"Mode","enum":"Mode","member":"dev","value":"dev"}
