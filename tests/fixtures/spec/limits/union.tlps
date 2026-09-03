@@ -1,0 +1,1 @@
+type Choice = string | int8 | bool;

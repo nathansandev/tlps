@@ -1,0 +1,1 @@
+type Text = string; type Count = int64; type Value = Text | Count; const value: Value = "edge";

@@ -1,7 +1,0 @@
-type Port = uint16;
-const ports: array<Port> = [80, 443,];
-const metadata: map<string> = {"mode": "edge", "region": "eu",};
-const tuple: tuple<string, number> = ["edge", 1.5,];
-const empty: array<string> = [];
-const emptyMap: map<bool> = {};
-const nil: null = null;

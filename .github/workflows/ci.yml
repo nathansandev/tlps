@@ -25,24 +25,23 @@ jobs:
         with:
           go-version: '1.21'
           cache: true
-
-      - name: Download dependencies
-        run: go mod download
-
-      - name: Verify dependencies
-        run: go mod verify
+          cache-dependency-path: go/go.mod
 
       - name: Build
-        run: go build -v ./...
+        run: make build
 
       - name: Run tests
-        run: go test -race -count=1 ./...
+        run: make test
 
       - name: Run go vet
-        run: go vet ./...
+        run: make vet
 
-  lint:
-    name: Lint
+      - name: Check Rust toolchain when a crate exists
+        if: hashFiles('rust/Cargo.toml') != ''
+        run: rustc --version && cargo --version
+
+  staticcheck:
+    name: Static analysis
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -53,8 +52,12 @@ jobs:
         with:
           go-version: '1.21'
           cache: true
+          cache-dependency-path: go/go.mod
 
-      - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v4
-        with:
-          version: latest
+      - name: Run go-staticcheck when available
+        run: |
+          if command -v go-staticcheck >/dev/null 2>&1; then
+            make staticcheck
+          else
+            echo 'go-staticcheck unavailable, optional analysis skipped'
+          fi

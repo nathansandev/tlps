@@ -47,67 +47,57 @@ AI output is sent to remote servers, logged, and may train models. Reading an en
 
 ## Project Overview
 
-tlps (TulipScript Schema) is a declarative, schema-driven data format parser for `.tlps` files. The current development contract is `TLPS v0.3.0`. It uses `const` declarations, `struct` definitions, backward-only constant references, and an optional final `default name;` selector. Every top-level constant remains in the implicit document root. The project is part of the TulipScript ecosystem and the Garden package manager.
+tlps (Typed Language for Portable Schemas) is a declarative, schema-driven data format parser for `.tlps` files. The current development contract is `TLPS v0.3.0`. It uses `const` declarations, `struct` definitions, backward-only constant references, and an optional final `default name;` selector. Every top-level constant remains in the implicit document root.
 
 ### Key Characteristics
 
-- **Zero external dependencies**: Only the Go standard library is used (reflect, fmt, strings, strconv, bytes, io, os, math, sort, errors, testing).
+- **Zero external dependencies**: Go uses only its standard library; C, C++, and Rust implementations use their language standard libraries unless an approved plan explicitly changes that boundary.
 - **encoding/json familiarity**: The public API retains familiar `Unmarshal`, `Marshal`, `NewDecoder`/`Decoder`, and `NewEncoder`/`Encoder` entry points, with explicit document and named-value APIs.
 - **Single-pass declarations**: Struct definitions and referenced constants must appear before the declarations that use them.
-- **Exact numbers**: Numeric lexemes are preserved as `Number` values and converted directly to signed, unsigned, or floating targets with overflow and fraction checks.
+- **Exact numbers**: Numeric lexemes are preserved as `Number` values and converted directly to signed, unsigned, or floating targets with overflow and fraction checks in every implementation.
 - **Portable lexer**: UTF-8 strings and source are validated, while identifiers follow the portable ASCII grammar.
 - **Optional semicolons and trailing commas**: Both `const host = "localhost";` and `const host = "localhost"` are accepted. Trailing commas allowed in arrays, maps, and struct instantiations.
 
 ### Dependencies
 
-- **Required**: Go 1.21+, `golangci-lint` (for linting)
-- **Optional**: None. The project has zero external dependencies.
+- **Required**: Go 1.21+, CMake 3.20+, an approved C compiler, and an approved C++ compiler.
+- **Conditional**: Rust and Cargo are required when `rust/Cargo.toml` exists.
+- **Available when needed**: `go-staticcheck` (for Go static analysis)
 
 ## Essential Commands
 
 ### Building
 
 ```bash
-# Build everything
-go build ./...
+# Build all available implementations
+make build
 
-# Vet for errors
-go vet ./...
+# Explicit multi-language build target
+make build-all
 
-# Format code
-go fmt ./...
+# Format the Go implementation
+make fmt
 ```
 
 ### Testing
 
-```bash
-# Run full test suite (with race detector)
-go test -race -count=1 ./...
+This project uses `make test` for final testing. Run it in a separate session
+after all implementation edits are complete, never between edits.
 
-# Run full test suite via Makefile
-make test
+### Test file organization
 
-# Run specific test
-go test -race -run TestUnmarshalBasicTypes ./...
+- Every unit test file must match an implementation file: `<implementation>.go` and `<implementation>_test.go`.
+- Place shared-behavior tests in the matching implementation test file, not in a new feature-only test file.
+- Put shared specification fixtures under `tests/fixtures/spec/valid/`, `tests/fixtures/spec/invalid/`, `tests/fixtures/spec/canonical/`, and `tests/fixtures/spec/limits/`.
+- Put native specification test runners under each implementation's test tree: `c/tests/spec/`, `cpp/tests/spec/`, `rust/tests/spec/`, and `go/tests/spec/`.
+- Put the shared fuzz corpus under `tests/fixtures/fuzz/lexer/`, `tests/fixtures/fuzz/parser/`, and `tests/fixtures/fuzz/marshal/`. Parser seeds include semantic-validation cases. Keep native fuzz harnesses under `c/fuzz/`, `cpp/fuzz/`, `rust/fuzz/`, and `go/fuzz/`.
+- Use `testdata/` only for implementation-local fixtures. It is not the shared specification or fuzz-corpus location.
 
-# Run with verbose output
-go test -race -v -count=1 ./...
-
-# Run short tests only
-go test -short ./...
-
-# Run with coverage
-go test -race -coverprofile=coverage.out -covermode=atomic ./...
-```
-
-### Linting
+### Static analysis
 
 ```bash
-# Run golangci-lint
-golangci-lint run ./...
-
-# Full check (fmt, vet, lint, test)
-make check
+# Run static analysis when available or requested
+make staticcheck
 ```
 
 ## Code Organization
@@ -118,22 +108,29 @@ The repository has two distinct layers: **project source** (varies per project) 
 
 ```
 [project-root]/
-├── token/                  # Token types and definitions for the lexer
-│   └── token.go            # TokenType enum, Token struct, Position, LookupIdent()
-├── lexer/                  # Hand-written Unicode-aware scanner for .tlps files
-│   └── lexer.go            # Lexer struct, NextToken(), escape sequences, portable ASCII identifiers
-├── decoder.go              # Single-pass decoder (const/struct/default parsing, reflect population)
-├── marshal.go              # Public API (Unmarshal, Marshal, Decoder, Encoder, error types)
-├── document.go             # Parsed document API, named values, defaults, and Builder
-├── limits.go               # Configurable parsing and decoding resource limits
-├── number.go               # Exact numeric lexemes and typed conversions
-├── errors.go               # Sentinel errors (ErrDuplicateStructDefinition, etc.)
-├── tlps_test.go            # Public API tests and centralized test helpers
-├── fuzz_test.go            # Fuzz coverage for lexer, parser, and marshaler
-├── go.mod                  # Module definition (zero external dependencies)
-├── Makefile                # Build, test, lint, fmt, vet, coverage targets
-├── README.md               # Full documentation with examples
-└── LICENSE                 # MIT
+├── c/                      # Native C implementation and C ABI
+├── cpp/                    # Independent C++ implementation
+├── rust/                   # Independent Rust implementation
+├── go/                     # Independent Go implementation
+│   ├── lexer/
+│   ├── token/
+│   ├── fuzz/
+│   └── go.mod
+├── tests/fixtures/         # Shared specification and fuzz fixtures
+│   ├── spec/
+│   │   ├── valid/
+│   │   ├── invalid/
+│   │   ├── canonical/
+│   │   └── limits/
+│   └── fuzz/
+│       ├── lexer/
+│       ├── parser/
+│       └── marshal/
+├── bindings/               # Future secondary-language bindings over the C ABI
+├── docs/                   # Normative and public documentation
+├── Makefile                # Root implementation orchestration
+├── README.md               # Repository documentation
+└── LICENSE                 # BSD 3-Clause
 ```
 
 ### Development Workflow (fixed — do NOT rename or restructure)
@@ -374,4 +371,4 @@ Create an issue file in `dev/issues/` if it meets any of these criteria:
 
 Remember: This is a living document. Update it when you discover new patterns or gotchas. Help future agents by documenting your findings.
 
-Last reviewed: 2026-08-28
+Last reviewed: 2026-09-03

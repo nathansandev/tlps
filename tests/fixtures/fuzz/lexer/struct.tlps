@@ -1,0 +1,1 @@
+type Port = uint16; struct Server { port: Port = 80 } const value = Server!{extra = true};

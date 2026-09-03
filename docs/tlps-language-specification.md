@@ -540,7 +540,7 @@ default.
 | `MaxStructFields` | 1,024 | Fields in one struct definition. |
 | `MaxMapEntries` | 100,000 | Entries in one parsed object or map. |
 | `MaxArrayEntries` | 100,000 | Elements in one parsed array. |
-| `MaxStringBytes` | 1 MiB | Decoded strings, object keys, and declaration names. |
+| `MaxStringBytes` | 1 MiB | Decoded strings and object keys. |
 | `MaxValueNodes` | 1,000,000 | Parsed value nodes and shared traversal work for typed decoding, materialization, and document encoding. |
 | `MaxEnumMembers` | 10,000 | Members in one enum. |
 | `MaxUnionBranches` | 1,024 | Branches in a union. |
@@ -580,7 +580,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/nathansandev/tlps"
+	"github.com/nathansandev/tlps/go"
 )
 
 func main() {

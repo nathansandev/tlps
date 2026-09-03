@@ -1,8 +1,8 @@
 # 🌷 tlps
 
-> **Declarative, schema-driven data format for TulipScript**
+> **Declarative, schema-driven data format**
 
-A type-safe, declarative data format that uses `.tlps` files with a simple, readable syntax based on TulipScript's `const` declarations. It provides schema validation, type safety, and structured data modeling, but is not a drop-in replacement for `encoding/json`.
+A type-safe, declarative data format that uses `.tlps` files with a simple, readable syntax based on `const` declarations. It provides schema validation, type safety, and structured data modeling, but is not a drop-in replacement for `encoding/json`.
 
 The current development contract is `TLPS v0.3.0`. It uses an implicit
 document root containing every top-level constant and an optional final
@@ -13,9 +13,10 @@ decode target and never changes the root or named values.
 
 ## ✨ Why tlps?
 
-**tlps** combines declarative syntax with type safety, leveraging TulipScript's natural syntax to provide a readable, self-documenting data format. Unlike traditional data formats, tlps provides:
+**tlps** combines declarative syntax with type safety to provide a readable,
+self-documenting data format. Unlike traditional data formats, tlps provides:
 
-- 🎯 **Declarative Syntax**: Write data using TulipScript's `const` declarations—clean, readable, and self-documenting
+- 🎯 **Declarative Syntax**: Write data using `const` declarations, clean, readable, and self-documenting
 - 🔒 **Type Safety**: Compile-time guarantees with automatic struct mapping
 - 💬 **Documentation-First**: Comments support means your schema documents itself
 - 🌍 **Unicode Strings**: UTF-8 strings are supported, while identifiers use the portable ASCII grammar
@@ -26,19 +27,46 @@ decode target and never changes the root or named values.
 ## 📦 Installation
 
 ```bash
-go get github.com/nathansandev/tlps
+go get github.com/nathansandev/tlps/go
 ```
+
+## Implementations and Build
+
+The repository contains independent implementation boundaries for C, C++, Rust,
+and Go. The C implementation owns the public C ABI for future bindings; the
+other implementations do not wrap or link to C.
+
+Shared specification fixtures live under `tests/fixtures/spec/valid/`,
+`tests/fixtures/spec/invalid/`, `tests/fixtures/spec/canonical/`, and
+`tests/fixtures/spec/limits/`.
+Shared fuzz inputs live under
+`tests/fixtures/fuzz/lexer/`, `tests/fixtures/fuzz/parser/`, and
+`tests/fixtures/fuzz/marshal/`. Parser seeds also exercise semantic validation.
+Native harnesses remain inside their implementation directories.
+
+The root `Makefile` orchestrates Go, CMake, and Cargo when the corresponding
+implementation is available:
+
+```bash
+make build
+make test
+make fmt
+make vet
+```
+
+Go source and tests are under `go/`, with module path
+`github.com/nathansandev/tlps/go`. C and C++ use `c/CMakeLists.txt` and
+`cpp/CMakeLists.txt` respectively.
 
 ---
 
 ## 📄 File Extension
 
-**`.tlps`** = **TulipScript** **Schema**
+**`.tlps`** = **TLPS** **document**
 
 | Extension | Purpose |
 |-----------|---------|
-| `.tlp` | Executable TulipScript code |
-| `.tlps` | Declarative, schema-driven TulipScript data |
+| `.tlps` | Declarative, schema-driven TLPS data |
 
 ---
 
@@ -51,7 +79,7 @@ package main
 
 import (
     "fmt"
-    "github.com/nathansandev/tlps"
+    "github.com/nathansandev/tlps/go"
 )
 
 func main() {
@@ -90,7 +118,7 @@ import (
     "fmt"
     "os"
 
-    "github.com/nathansandev/tlps"
+    "github.com/nathansandev/tlps/go"
 )
 
 func main() {
@@ -160,7 +188,7 @@ package main
 import (
     "fmt"
 
-    "github.com/nathansandev/tlps"
+    "github.com/nathansandev/tlps/go"
 )
 
 type Base struct {
@@ -199,7 +227,7 @@ package main
 import (
     "fmt"
 
-    "github.com/nathansandev/tlps"
+    "github.com/nathansandev/tlps/go"
 )
 
 type Node struct {
@@ -419,7 +447,7 @@ Creates an encoder that writes to an output stream.
 |---------|------|------|------|------|
 | Comments | ✅ Yes | ❌ No | ✅ Yes | ✅ Yes |
 | Trailing commas | ✅ Yes | ❌ No | N/A | N/A |
-| TulipScript syntax | ✅ Yes | ❌ No | ❌ No | ❌ No |
+| TLPS syntax | ✅ Yes | ❌ No | ❌ No | ❌ No |
 | Schema validation | ✅ Yes (structs) | ❌ No | ❌ No | ❌ No |
 | Unambiguous types | ✅ Yes | ⚠️ Number/float | ⚠️ Number/float | ✅ Yes |
 | Clear error messages | ✅ Yes | ⚠️ No | ⚠️ No | ✅ Yes |
@@ -428,9 +456,4 @@ Creates an encoder that writes to an output stream.
 
 ---
 
-## 🔗 Project Links
-
-- **[TulipScript](https://github.com/nathansandev/tulipscript)** - Main language repository
-- **[Garden](https://github.com/nathansandev/tulipscript/tree/main/cmd/garden)** - Package manager powered by tlps
-
-Last reviewed: 2026-08-28
+Last reviewed: 2026-09-03
