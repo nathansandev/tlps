@@ -45,14 +45,21 @@ type Token struct {
 	Type     TokenType
 	Literal  string
 	Position Position
+	// End is the position immediately after the token. It makes the token
+	// span half-open, so End.Offset is suitable for slicing the original
+	// UTF-8 source. End is zero only for tokens constructed by callers.
+	End Position
 }
 
 // Position represents a line:column location in source text.
 type Position struct {
 	Line   int
 	Column int
-	Offset int // rune offset of the first character of this token in the source
+	Offset int // byte offset of the first character in the UTF-8 source
 }
+
+// ByteOffset returns the UTF-8 byte offset represented by the position.
+func (p Position) ByteOffset() int { return p.Offset }
 
 // String returns a human-readable representation of the position.
 func (p Position) String() string {

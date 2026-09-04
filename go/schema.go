@@ -13,11 +13,24 @@ const (
 	DeclarationDefault DeclarationKind = "default"
 )
 
-// SourceSpan is the immutable source range associated with a declaration or
-// value. End is the last token position known to the parser.
+// SourceSpan is an immutable half-open source range associated with a
+// declaration, value, or diagnostic. Start and End use scalar columns and
+// UTF-8 byte offsets. End is the position immediately after the range.
 type SourceSpan struct {
 	Start token.Position
 	End   token.Position
+}
+
+func pointSpan(pos token.Position) SourceSpan {
+	return SourceSpan{Start: pos, End: pos}
+}
+
+func tokenSpan(tok token.Token) SourceSpan {
+	end := tok.End
+	if end == (token.Position{}) {
+		end = tok.Position
+	}
+	return SourceSpan{Start: tok.Position, End: end}
 }
 
 // Declaration is an immutable top-level declaration record.
@@ -29,7 +42,7 @@ type Declaration struct {
 	dependencies []string
 	declaredType *Type
 	inferredType *Type
-	value        *positionedValue
+	value        *valueNode
 	refPos       token.Position
 	structDef    *structDefinition
 	alias        *Type
@@ -95,10 +108,10 @@ func (d *Declaration) Value() *Value {
 	node.declaredType = d.declaredType
 	if d.refPos != (token.Position{}) {
 		// A direct const reference retains the reference-site position and
-		// provenance on this view; the shared referenced node is untouched.
+		// origin on this view; the shared referenced node is untouched.
 		node.pos = d.refPos
 		node.span = SourceSpan{Start: d.refPos, End: d.refPos}
-		node.provenance = "const reference"
+		node.origin = "const reference"
 	}
 	return &Value{node: node}
 }
@@ -115,7 +128,7 @@ func (d *Declaration) Alias() *Type {
 	return d.alias
 }
 
-// Type returns the named descriptor declared by a type declaration. It is
+// Type returns the named type description declared by a type declaration. It is
 // also available for struct and enum declarations through InferredType.
 func (d *Declaration) Type() *Type {
 	if d == nil {
@@ -133,7 +146,7 @@ func (d *Declaration) Enum() *EnumSchema {
 	return &EnumSchema{def: d.enum}
 }
 
-// Union returns the union descriptor for a union type declaration.
+// Union returns the union type description for a union type declaration.
 func (d *Declaration) Union() *UnionSchema {
 	if d == nil || d.inferredType == nil || d.inferredType.kind != TypeUnion {
 		return nil
@@ -141,7 +154,7 @@ func (d *Declaration) Union() *UnionSchema {
 	return &UnionSchema{typ: d.inferredType}
 }
 
-// Schema is an immutable view of declarations and named type descriptors.
+// Schema is an immutable view of declarations and named type descriptions.
 type Schema struct {
 	declarations []*Declaration
 	types        map[string]*Type
@@ -241,13 +254,13 @@ func (f *FieldSchema) Default() *Value {
 }
 
 type enumDefinition struct {
-	name    string
-	backing *Type
-	members []enumMember
+	name       string
+	underlying *Type
+	members    []enumMember
 }
 type enumMember struct {
 	name  string
-	value *positionedValue
+	value *valueNode
 	pos   token.Position
 }
 
@@ -259,11 +272,13 @@ func (e *EnumSchema) Name() string {
 	}
 	return e.def.name
 }
-func (e *EnumSchema) BackingType() *Type {
+
+// UnderlyingType returns the primitive type used by the enum values.
+func (e *EnumSchema) UnderlyingType() *Type {
 	if e == nil || e.def == nil {
 		return nil
 	}
-	return e.def.backing
+	return e.def.underlying
 }
 func (e *EnumSchema) Members() []EnumMember {
 	if e == nil || e.def == nil {
@@ -281,7 +296,7 @@ type EnumMember struct{ member enumMember }
 func (m EnumMember) Name() string  { return m.member.name }
 func (m EnumMember) Value() *Value { return &Value{node: m.member.value} }
 
-// UnionSchema exposes a union descriptor without exposing mutable internals.
+// UnionSchema exposes a union type description without exposing mutable internals.
 type UnionSchema struct{ typ *Type }
 
 func (u *UnionSchema) Type() *Type {
@@ -319,7 +334,7 @@ func (u *UnionSchema) DiscriminatorKey() string {
 	return u.typ.DiscriminatorKey()
 }
 
-// ValueCategory is the underlying category of a typed value.
+// ValueCategory is the basic category of a typed value.
 type ValueCategory string
 
 const (
@@ -332,7 +347,7 @@ const (
 )
 
 // Value is an immutable typed value view.
-type Value struct{ node *positionedValue }
+type Value struct{ node *valueNode }
 
 func (v *Value) Category() ValueCategory {
 	if v == nil || v.node == nil {
@@ -378,6 +393,15 @@ func (v *Value) Position() token.Position {
 		return token.Position{}
 	}
 	return v.node.pos
+}
+
+// Path returns the JSON-pointer-like semantic path retained for diagnostics.
+// The path is empty for a detached value view.
+func (v *Value) Path() string {
+	if v == nil || v.node == nil {
+		return ""
+	}
+	return v.node.path
 }
 func (v *Value) Span() SourceSpan {
 	if v == nil || v.node == nil {
@@ -525,11 +549,13 @@ func (v *Value) UnionDiscriminatorPosition() token.Position {
 	}
 	return v.node.unionDiscriminatorPos
 }
-func (v *Value) Provenance() string {
+
+// Origin reports the semantic origin of the value view, when one is retained.
+func (v *Value) Origin() string {
 	if v == nil || v.node == nil {
 		return ""
 	}
-	return v.node.provenance
+	return v.node.origin
 }
 
 // Reference returns the ultimate named constant referenced by this value, when
@@ -552,8 +578,8 @@ func (v *Value) Equal(other *Value) bool {
 	return equalTypedValue(v.node, other.node)
 }
 
-func equalTypedValue(a, b *positionedValue) bool {
-	if !equalPositionedValue(a, b) {
+func equalTypedValue(a, b *valueNode) bool {
+	if !equalValueNodes(a, b) {
 		return false
 	}
 	if a == nil || b == nil {
@@ -610,7 +636,7 @@ func numericKind(typ *Type) TypeKind {
 	return typ.kind
 }
 
-// typesEqual compares type descriptors structurally. Descriptor graphs are
+// typesEqual compares type descriptions structurally. Type graphs are
 // acyclic (aliases resolve backward and structs carry no underlying chain),
 // so recursion terminates.
 func typesEqual(a, b *Type) bool {
@@ -665,7 +691,7 @@ func enumDefEqual(a, b *enumDefinition) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	if a.name != b.name || !typesEqual(a.backing, b.backing) || len(a.members) != len(b.members) {
+	if a.name != b.name || !typesEqual(a.underlying, b.underlying) || len(a.members) != len(b.members) {
 		return false
 	}
 	for i := range a.members {
@@ -676,10 +702,10 @@ func enumDefEqual(a, b *enumDefinition) bool {
 	return true
 }
 
-// declarationEqual compares the complete semantic payload of two declaration
+// declarationEqual compares the complete semantic data of two declaration
 // records: kind, name, dependencies, resolved types, value, struct fields,
 // alias target, and enum members. Source spans and reference positions are
-// source provenance and do not participate.
+// source origin and do not participate.
 func declarationEqual(a, b *Declaration) bool {
 	if a == nil || b == nil {
 		return a == b

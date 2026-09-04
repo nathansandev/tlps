@@ -214,7 +214,7 @@ func TestUnmarshalBasicTypes(t *testing.T) {
 Use centralized helpers from `tlps_test.go`:
 
 - `assertUnmarshalOK(t, input, &v)` -- fails on any error
-- `assertUnmarshalError(t, input, &v, sentinel)` -- fails if no error or sentinel mismatch
+- `assertUnmarshalError(t, input, &v, cause)` -- fails if no error or cause mismatch
 - `assertPositionalError(t, err, mustContain...)` -- verifies `tlps:line:col` prefix
 
 ### Test Output Logs
@@ -234,8 +234,8 @@ Logs contain: source code, expected output, actual output -- useful for debuggin
 
 ### Error Handling
 
-- **Sentinel errors** for `errors.Is()` matching: `ErrDuplicateStructDefinition`, `ErrDuplicateField`, `ErrUnknownField`, `ErrUnknownStruct`, `ErrStructConstConflict`
-- **Custom error types** with positional context: `decodeError` wraps line:col, message, source context with caret marker, and optional sentinel
+- **Matching errors** for `errors.Is()` matching: `ErrDuplicateStructDefinition`, `ErrDuplicateField`, `ErrUnknownField`, `ErrUnknownStruct`, `ErrStructConstConflict`
+- **Custom error types** with positional context: `decodeError` wraps line:col, message, source context with caret marker, and an optional cause
 - **Error context** shows offending source line:
   ```
   tlps: 3:20: field 'unknownField' not defined in struct 'Weapon'

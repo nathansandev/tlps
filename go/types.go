@@ -2,7 +2,7 @@ package tlps
 
 import "strings"
 
-// TypeKind identifies a portable TLPS type descriptor.
+// TypeKind identifies a portable TLPS type description.
 type TypeKind string
 
 const (
@@ -31,8 +31,8 @@ const (
 	TypeUnion    TypeKind = "union"
 )
 
-// Type is an immutable, host-independent TLPS type descriptor. Composite
-// descriptors retain their arguments and named descriptors retain identity.
+// Type is an immutable, host-independent TLPS type description. Composite
+// types retain their arguments and named types retain identity.
 type Type struct {
 	kind                  TypeKind
 	name                  string
@@ -57,10 +57,10 @@ var builtinTypes = func() map[string]*Type {
 	return m
 }()
 
-// BuiltinType returns the shared descriptor for a builtin spelling.
+// BuiltinType returns the shared type description for a built-in spelling.
 func BuiltinType(name string) *Type { return builtinTypes[name] }
 
-// Kind reports the descriptor kind.
+// Kind reports the type kind.
 func (t *Type) Kind() TypeKind {
 	if t == nil {
 		return ""
@@ -68,7 +68,7 @@ func (t *Type) Kind() TypeKind {
 	return t.kind
 }
 
-// Name reports the source-level name of a named descriptor.
+// Name reports the source-level name of a named type.
 func (t *Type) Name() string {
 	if t == nil {
 		return ""
@@ -128,7 +128,7 @@ func (t *Type) Branches() []*Type {
 	return append([]*Type(nil), t.branches...)
 }
 
-// Underlying returns the terminal descriptor for an alias, when available.
+// Underlying returns the terminal type for an alias, when available.
 func (t *Type) Underlying() *Type {
 	if t == nil {
 		return nil
@@ -136,7 +136,7 @@ func (t *Type) Underlying() *Type {
 	return t.underlying
 }
 
-// IsMixed reports whether an array/map descriptor was permanently inferred as
+// IsMixed reports whether an array/map type was permanently inferred as
 // a mixed any collection.
 func (t *Type) IsMixed() bool { return t != nil && t.mixed }
 
@@ -212,11 +212,11 @@ func (t *Type) Categories() []ValueCategory {
 	return nil
 }
 
-// Equal compares descriptors by stable semantic identity.
+// Equal compares type descriptions by stable semantic identity.
 func (t *Type) Equal(other *Type) bool { return sameType(t, other) }
 
-// IdentityChain returns this named descriptor followed by alias underlying
-// descriptors, without exposing mutable storage.
+// IdentityChain returns this named type followed by alias underlying types,
+// without exposing mutable storage.
 func (t *Type) IdentityChain() []*Type {
 	result := make([]*Type, 0, 2)
 	for current := t; current != nil; current = current.underlying {

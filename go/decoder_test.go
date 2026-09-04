@@ -1267,16 +1267,16 @@ func assertUnmarshalOK(t *testing.T, input string, v any) {
 }
 
 // assertUnmarshalError runs Unmarshal and fails the test if it succeeds.
-// When sentinel is non-nil, the test also fails if the returned error
+// When cause is non-nil, the test also fails if the returned error
 // doesn't match (via errors.Is).
-func assertUnmarshalError(t *testing.T, input string, v any, sentinel error) error {
+func assertUnmarshalError(t *testing.T, input string, v any, cause error) error {
 	t.Helper()
 	err := Unmarshal([]byte(input), v)
 	if err == nil {
-		t.Fatalf("Unmarshal(%q) returned nil error, want one (sentinel=%v)", trim(input), sentinel)
+		t.Fatalf("Unmarshal(%q) returned nil error, want one (cause=%v)", trim(input), cause)
 	}
-	if sentinel != nil && !errors.Is(err, sentinel) {
-		t.Fatalf("Unmarshal(%q) error = %v, want errors.Is(_, %v) == true", trim(input), err, sentinel)
+	if cause != nil && !errors.Is(err, cause) {
+		t.Fatalf("Unmarshal(%q) error = %v, want errors.Is(_, %v) == true", trim(input), err, cause)
 	}
 	return err
 }

@@ -26,7 +26,13 @@ const (
 	limits    category = "limits"
 )
 
-const semanticVersion = "v0.3.0"
+const (
+	semanticVersion       = "v0.3.0"
+	expectedValuesSuffix  = ".expected.values"
+	expectedOutputSuffix  = ".expected.output"
+	expectedErrorSuffix   = ".expected.error"
+	limitsCompanionSuffix = ".limits"
+)
 
 var (
 	errorPositionPattern   = regexp.MustCompile(`tlps:\s+(\d+):(\d+):`)
@@ -36,21 +42,21 @@ var (
 var categories = []category{valid, invalid, canonical, limits}
 
 // testCase identifies one source fixture and its paired expectation files.
-// The case identity is its category and relative filename, not a registry row.
+// Cases are discovered from the category directory layout; no manifest is required.
 type testCase struct {
-	category category
-	name     string
-	source   string
-	semantic string
-	error    string
-	output   string
-	limits   string
+	category       category
+	name           string
+	source         string
+	expectedValues string
+	expectedError  string
+	expectedOutput string
+	limits         string
 }
 
 type semanticRecord struct {
-	kind    string
-	path    string
-	payload any
+	kind string
+	path string
+	data any
 }
 
 type errorExpectation struct {
@@ -79,12 +85,10 @@ func discover(root string) ([]testCase, error) {
 			if entry.IsDir() || filepath.Ext(entry.Name()) == ".tlps" {
 				continue
 			}
-			switch filepath.Ext(entry.Name()) {
-			case ".semantic", ".error", ".output", ".limits":
-			default:
-				return nil, fmt.Errorf("unsupported sidecar %s", filepath.Join(string(category), entry.Name()))
+			stem, ok := companionStem(entry.Name())
+			if !ok {
+				return nil, fmt.Errorf("unsupported companion file %s", filepath.Join(string(category), entry.Name()))
 			}
-			stem := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
 			if !sources[stem] {
 				return nil, fmt.Errorf("%s has no source fixture", filepath.Join(string(category), entry.Name()))
 			}
@@ -97,15 +101,15 @@ func discover(root string) ([]testCase, error) {
 			name := strings.TrimSuffix(entry.Name(), ".tlps")
 			base := filepath.Join(directory, name)
 			fixture := testCase{
-				category: category,
-				name:     name,
-				source:   base + ".tlps",
-				semantic: base + ".semantic",
-				error:    base + ".error",
-				output:   base + ".output",
-				limits:   base + ".limits",
+				category:       category,
+				name:           name,
+				source:         base + ".tlps",
+				expectedValues: base + expectedValuesSuffix,
+				expectedError:  base + expectedErrorSuffix,
+				expectedOutput: base + expectedOutputSuffix,
+				limits:         base + limitsCompanionSuffix,
 			}
-			if err := validateSidecars(fixture); err != nil {
+			if err := validateCompanionFiles(fixture); err != nil {
 				return nil, err
 			}
 			cases = append(cases, fixture)
@@ -121,45 +125,59 @@ func discover(root string) ([]testCase, error) {
 	return cases, nil
 }
 
-func validateSidecars(fixture testCase) error {
+func companionStem(name string) (string, bool) {
+	for _, suffix := range []string{
+		expectedValuesSuffix,
+		expectedErrorSuffix,
+		expectedOutputSuffix,
+		limitsCompanionSuffix,
+	} {
+		if strings.HasSuffix(name, suffix) {
+			return strings.TrimSuffix(name, suffix), true
+		}
+	}
+	return "", false
+}
+
+func validateCompanionFiles(fixture testCase) error {
 	var required []string
 	switch fixture.category {
 	case valid:
-		required = []string{fixture.semantic}
-		if fileExists(fixture.error) || fileExists(fixture.output) || fileExists(fixture.limits) {
-			return fmt.Errorf("valid fixture %s has an unexpected sidecar", fixture.name)
+		required = []string{fixture.expectedValues}
+		if fileExists(fixture.expectedError) || fileExists(fixture.expectedOutput) || fileExists(fixture.limits) {
+			return fmt.Errorf("valid fixture %s has an unexpected companion file", fixture.name)
 		}
 	case invalid:
-		required = []string{fixture.error}
-		if fileExists(fixture.semantic) || fileExists(fixture.output) || fileExists(fixture.limits) {
-			return fmt.Errorf("invalid fixture %s has an unexpected sidecar", fixture.name)
+		required = []string{fixture.expectedError}
+		if fileExists(fixture.expectedValues) || fileExists(fixture.expectedOutput) || fileExists(fixture.limits) {
+			return fmt.Errorf("invalid fixture %s has an unexpected companion file", fixture.name)
 		}
 	case canonical:
-		required = []string{fixture.semantic, fixture.output}
-		if fileExists(fixture.error) || fileExists(fixture.limits) {
-			return fmt.Errorf("canonical fixture %s has an unexpected sidecar", fixture.name)
+		required = []string{fixture.expectedValues, fixture.expectedOutput}
+		if fileExists(fixture.expectedError) || fileExists(fixture.limits) {
+			return fmt.Errorf("canonical fixture %s has an unexpected companion file", fixture.name)
 		}
 	case limits:
 		required = []string{fixture.limits}
-		semanticExists := fileExists(fixture.semantic)
-		errorExists := fileExists(fixture.error)
-		if semanticExists == errorExists {
-			return fmt.Errorf("%s must have exactly one semantic or error sidecar", fixture.name)
+		expectedValuesExists := fileExists(fixture.expectedValues)
+		expectedErrorExists := fileExists(fixture.expectedError)
+		if expectedValuesExists == expectedErrorExists {
+			return fmt.Errorf("%s must have exactly one semantic or error companion file", fixture.name)
 		}
-		if semanticExists {
-			required = append(required, fixture.semantic)
+		if expectedValuesExists {
+			required = append(required, fixture.expectedValues)
 		} else {
-			required = append(required, fixture.error)
+			required = append(required, fixture.expectedError)
 		}
-		if fileExists(fixture.output) {
-			return fmt.Errorf("limit fixture %s has an unexpected output sidecar", fixture.name)
+		if fileExists(fixture.expectedOutput) {
+			return fmt.Errorf("limit fixture %s has an unexpected output companion file", fixture.name)
 		}
 	default:
 		return fmt.Errorf("unsupported fixture category %q", fixture.category)
 	}
 	for _, path := range required {
 		if !fileExists(path) {
-			return fmt.Errorf("fixture %s is missing sidecar %s", fixture.name, filepath.Base(path))
+			return fmt.Errorf("fixture %s is missing companion file %s", fixture.name, filepath.Base(path))
 		}
 	}
 	return nil
@@ -185,12 +203,12 @@ func run(fixture testCase) error {
 	}
 
 	document, parseErr := tlps.ParseWithLimits(source, limitsConfig)
-	expectsError := fixture.category == invalid || (fixture.category == limits && fileExists(fixture.error))
+	expectsError := fixture.category == invalid || (fixture.category == limits && fileExists(fixture.expectedError))
 	if expectsError {
 		if parseErr == nil {
 			return fmt.Errorf("expected a parse or limit error")
 		}
-		expected, err := readErrorExpectation(fixture.error)
+		expected, err := readExpectedError(fixture.expectedError)
 		if err != nil {
 			return err
 		}
@@ -199,14 +217,14 @@ func run(fixture testCase) error {
 	if parseErr != nil {
 		return fmt.Errorf("unexpected parse error: %w", parseErr)
 	}
-	if err := compareSemantic(fixture.semantic, document); err != nil {
+	if err := compareExpectedValues(fixture.expectedValues, document); err != nil {
 		return err
 	}
 	if fixture.category != canonical {
 		return nil
 	}
 
-	expected, err := os.ReadFile(fixture.output)
+	expected, err := os.ReadFile(fixture.expectedOutput)
 	if err != nil {
 		return fmt.Errorf("read canonical output: %w", err)
 	}
@@ -215,7 +233,7 @@ func run(fixture testCase) error {
 		return fmt.Errorf("marshal canonical output: %w", err)
 	}
 	if !bytes.Equal(actual, expected) {
-		return fmt.Errorf("canonical output differs from %s", filepath.Base(fixture.output))
+		return fmt.Errorf("canonical output differs from %s", filepath.Base(fixture.expectedOutput))
 	}
 	reparsed, err := tlps.Parse(actual)
 	if err != nil {
@@ -227,8 +245,8 @@ func run(fixture testCase) error {
 	return nil
 }
 
-func compareSemantic(path string, document *tlps.Document) error {
-	expected, err := readSemanticSidecar(path)
+func compareExpectedValues(path string, document *tlps.Document) error {
+	expected, err := readExpectedValues(path)
 	if err != nil {
 		return err
 	}
@@ -237,31 +255,31 @@ func compareSemantic(path string, document *tlps.Document) error {
 		return fmt.Errorf("build semantic records: %w", err)
 	}
 	if len(actual) != len(expected) {
-		return fmt.Errorf("semantic sidecar %s has %d records, implementation produced %d", filepath.Base(path), len(expected), len(actual))
+		return fmt.Errorf("semantic companion file %s has %d records, implementation produced %d", filepath.Base(path), len(expected), len(actual))
 	}
 	for i := range expected {
 		if expected[i].kind != actual[i].kind || expected[i].path != actual[i].path {
 			return fmt.Errorf("semantic record %d differs: expected %s %s, got %s %s", i+1, expected[i].kind, expected[i].path, actual[i].kind, actual[i].path)
 		}
-		expectedPayload, err := normalizeJSON(expected[i].payload)
+		expectedData, err := normalizeJSON(expected[i].data)
 		if err != nil {
 			return fmt.Errorf("normalize expected semantic record %d: %w", i+1, err)
 		}
-		actualPayload, err := normalizeJSON(actual[i].payload)
+		actualData, err := normalizeJSON(actual[i].data)
 		if err != nil {
 			return fmt.Errorf("normalize actual semantic record %d: %w", i+1, err)
 		}
-		if !reflect.DeepEqual(expectedPayload, actualPayload) {
+		if !reflect.DeepEqual(expectedData, actualData) {
 			return fmt.Errorf("semantic record %d differs at %s", i+1, expected[i].path)
 		}
 	}
 	return nil
 }
 
-func readSemanticSidecar(path string) ([]semanticRecord, error) {
+func readExpectedValues(path string) ([]semanticRecord, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read semantic sidecar: %w", err)
+		return nil, fmt.Errorf("read semantic companion file: %w", err)
 	}
 	var records []semanticRecord
 	for lineNumber, line := range strings.Split(string(data), "\n") {
@@ -270,13 +288,13 @@ func readSemanticSidecar(path string) ([]semanticRecord, error) {
 		}
 		parts := strings.SplitN(line, "\t", 3)
 		if len(parts) != 3 || strings.TrimSpace(parts[0]) == "" || (strings.TrimSpace(parts[1]) == "" && strings.TrimSpace(parts[0]) != "document") {
-			return nil, fmt.Errorf("invalid semantic sidecar %s line %d", filepath.Base(path), lineNumber+1)
+			return nil, fmt.Errorf("invalid semantic companion file %s line %d", filepath.Base(path), lineNumber+1)
 		}
-		var payload any
-		if err := json.Unmarshal([]byte(parts[2]), &payload); err != nil {
-			return nil, fmt.Errorf("invalid semantic sidecar %s line %d: %w", filepath.Base(path), lineNumber+1, err)
+		var data any
+		if err := json.Unmarshal([]byte(parts[2]), &data); err != nil {
+			return nil, fmt.Errorf("invalid semantic companion file %s line %d: %w", filepath.Base(path), lineNumber+1, err)
 		}
-		records = append(records, semanticRecord{kind: strings.TrimSpace(parts[0]), path: strings.TrimSpace(parts[1]), payload: payload})
+		records = append(records, semanticRecord{kind: strings.TrimSpace(parts[0]), path: strings.TrimSpace(parts[1]), data: data})
 	}
 	return records, nil
 }
@@ -305,7 +323,7 @@ func semanticRecords(document *tlps.Document) ([]semanticRecord, error) {
 	records := []semanticRecord{{
 		kind: "document",
 		path: "",
-		payload: map[string]any{
+		data: map[string]any{
 			"version":   semanticVersion,
 			"root_kind": "object",
 			"constants": names,
@@ -320,7 +338,7 @@ func semanticRecords(document *tlps.Document) ([]semanticRecord, error) {
 		}
 	}
 	for _, declaration := range declarations {
-		payload := map[string]any{
+		data := map[string]any{
 			"index":        declaration.Index(),
 			"kind":         string(declaration.Kind()),
 			"name":         declaration.Name(),
@@ -328,20 +346,20 @@ func semanticRecords(document *tlps.Document) ([]semanticRecord, error) {
 		}
 		switch declaration.Kind() {
 		case tlps.DeclarationConst:
-			payload["declared_type"] = semanticType(declaration.DeclaredType())
-			payload["inferred_type"] = semanticType(declaration.InferredType())
-			payload["value_path"] = "/values/" + pathSegment(declaration.Name())
+			data["declared_type"] = semanticType(declaration.DeclaredType())
+			data["inferred_type"] = semanticType(declaration.InferredType())
+			data["value_path"] = "/values/" + pathSegment(declaration.Name())
 			if value := declaration.Value(); value != nil && value.Reference() != "" {
-				payload["reference"] = value.Reference()
+				data["reference"] = value.Reference()
 			}
 		case tlps.DeclarationType, tlps.DeclarationStruct, tlps.DeclarationEnum:
-			payload["declared_type"] = semanticType(declaration.DeclaredType())
-			payload["inferred_type"] = semanticType(declaration.InferredType())
+			data["declared_type"] = semanticType(declaration.DeclaredType())
+			data["inferred_type"] = semanticType(declaration.InferredType())
 		}
 		records = append(records, semanticRecord{
-			kind:    "declaration",
-			path:    fmt.Sprintf("/declarations/%d", declaration.Index()),
-			payload: payload,
+			kind: "declaration",
+			path: fmt.Sprintf("/declarations/%d", declaration.Index()),
+			data: data,
 		})
 		if declaration.Kind() == tlps.DeclarationConst {
 			value := declaration.Value()
@@ -363,7 +381,7 @@ func appendSchemaRecords(records *[]semanticRecord, declaration *tlps.Declaratio
 		if typ == nil {
 			return fmt.Errorf("type declaration %q has no inferred type", declaration.Name())
 		}
-		payload := map[string]any{
+		data := map[string]any{
 			"kind":       "alias",
 			"name":       declaration.Name(),
 			"underlying": semanticType(declaration.DeclaredType()),
@@ -374,14 +392,14 @@ func appendSchemaRecords(records *[]semanticRecord, declaration *tlps.Declaratio
 			for _, branch := range typ.Branches() {
 				branches = append(branches, branch.String())
 			}
-			payload = map[string]any{
+			data = map[string]any{
 				"kind":     "union",
 				"name":     declaration.Name(),
 				"branches": branches,
 				"identity": typ.Identity(),
 			}
 		}
-		*records = append(*records, semanticRecord{kind: "schema", path: "/types/" + pathSegment(declaration.Name()), payload: payload})
+		*records = append(*records, semanticRecord{kind: "schema", path: "/types/" + pathSegment(declaration.Name()), data: data})
 	case tlps.DeclarationStruct:
 		structure := declaration.Struct()
 		if structure == nil {
@@ -395,7 +413,7 @@ func appendSchemaRecords(records *[]semanticRecord, declaration *tlps.Declaratio
 		*records = append(*records, semanticRecord{
 			kind: "schema",
 			path: "/types/" + pathSegment(declaration.Name()),
-			payload: map[string]any{
+			data: map[string]any{
 				"kind":     "struct",
 				"name":     declaration.Name(),
 				"identity": declaration.InferredType().Identity(),
@@ -403,7 +421,7 @@ func appendSchemaRecords(records *[]semanticRecord, declaration *tlps.Declaratio
 			},
 		})
 		for _, field := range fields {
-			payload := map[string]any{
+			data := map[string]any{
 				"name":        field.Name(),
 				"type":        field.Type().String(),
 				"required":    field.Required(),
@@ -411,16 +429,16 @@ func appendSchemaRecords(records *[]semanticRecord, declaration *tlps.Declaratio
 				"has_default": field.HasDefault(),
 			}
 			if field.HasDefault() {
-				defaultPayload, err := valueSummaryPayload(field.Default())
+				defaultData, err := valueSummaryData(field.Default())
 				if err != nil {
 					return err
 				}
-				payload["default"] = defaultPayload
+				data["default"] = defaultData
 			}
 			*records = append(*records, semanticRecord{
-				kind:    "field",
-				path:    "/types/" + pathSegment(declaration.Name()) + "/fields/" + pathSegment(field.Name()),
-				payload: payload,
+				kind: "field",
+				path: "/types/" + pathSegment(declaration.Name()) + "/fields/" + pathSegment(field.Name()),
+				data: data,
 			})
 		}
 	case tlps.DeclarationEnum:
@@ -436,23 +454,23 @@ func appendSchemaRecords(records *[]semanticRecord, declaration *tlps.Declaratio
 		*records = append(*records, semanticRecord{
 			kind: "schema",
 			path: "/types/" + pathSegment(declaration.Name()),
-			payload: map[string]any{
-				"kind":     "enum",
-				"name":     declaration.Name(),
-				"backing":  enum.BackingType().String(),
-				"identity": declaration.InferredType().Identity(),
-				"members":  nonNilStrings(memberNames),
+			data: map[string]any{
+				"kind":       "enum",
+				"name":       declaration.Name(),
+				"underlying": enum.UnderlyingType().String(),
+				"identity":   declaration.InferredType().Identity(),
+				"members":    nonNilStrings(memberNames),
 			},
 		})
 		for i, member := range members {
-			valuePayload, err := valueSummaryPayload(member.Value())
+			valueData, err := valueSummaryData(member.Value())
 			if err != nil {
 				return err
 			}
 			*records = append(*records, semanticRecord{
-				kind:    "enum-member",
-				path:    fmt.Sprintf("/types/%s/members/%d", pathSegment(declaration.Name()), i),
-				payload: map[string]any{"name": member.Name(), "value": valuePayload},
+				kind: "enum-member",
+				path: fmt.Sprintf("/types/%s/members/%d", pathSegment(declaration.Name()), i),
+				data: map[string]any{"name": member.Name(), "value": valueData},
 			})
 		}
 	}
@@ -460,11 +478,11 @@ func appendSchemaRecords(records *[]semanticRecord, declaration *tlps.Declaratio
 }
 
 func appendValueRecords(records *[]semanticRecord, value *tlps.Value, path string, root bool) error {
-	payload, err := valuePayload(value, root || nestedDeclaredTypeIsObservable(value.DeclaredType()))
+	data, err := valueData(value, root || nestedDeclaredTypeIsObservable(value.DeclaredType()))
 	if err != nil {
 		return err
 	}
-	*records = append(*records, semanticRecord{kind: "value", path: path, payload: payload})
+	*records = append(*records, semanticRecord{kind: "value", path: path, data: data})
 	if value.Reference() != "" && (!root || value.StructName() != "") {
 		return nil
 	}
@@ -489,56 +507,56 @@ func appendValueRecords(records *[]semanticRecord, value *tlps.Value, path strin
 	return nil
 }
 
-func valuePayload(value *tlps.Value, includeDeclared bool) (map[string]any, error) {
+func valueData(value *tlps.Value, includeDeclared bool) (map[string]any, error) {
 	if value == nil {
 		return nil, fmt.Errorf("nil value in semantic record")
 	}
-	payload := map[string]any{
+	data := map[string]any{
 		"category": string(value.Category()),
 		"type":     semanticType(value.Type()),
 	}
 	if includeDeclared {
 		if declared := value.DeclaredType(); declared != nil {
-			payload["declared_type"] = declared.String()
+			data["declared_type"] = declared.String()
 		}
 	}
 	switch value.Category() {
 	case tlps.CategoryString:
 		text, ok := value.StringValue()
 		if !ok {
-			return nil, fmt.Errorf("string value has no string payload")
+			return nil, fmt.Errorf("string value has no string data")
 		}
-		payload["value"] = text
+		data["value"] = text
 	case tlps.CategoryNumber:
 		number, ok := value.NumberValue()
 		if !ok {
-			return nil, fmt.Errorf("number value has no number payload")
+			return nil, fmt.Errorf("number value has no number data")
 		}
 		canonical, err := number.Canonical()
 		if err != nil {
 			return nil, fmt.Errorf("canonicalize number %q: %w", number, err)
 		}
-		payload["lexeme"] = number.String()
-		payload["canonical"] = canonical
+		data["lexeme"] = number.String()
+		data["canonical"] = canonical
 	case tlps.CategoryBool:
 		boolean, ok := value.BoolValue()
 		if !ok {
-			return nil, fmt.Errorf("bool value has no bool payload")
+			return nil, fmt.Errorf("bool value has no bool data")
 		}
-		payload["value"] = boolean
+		data["value"] = boolean
 	case tlps.CategoryArray:
-		payload["length"] = len(value.Children())
+		data["length"] = len(value.Children())
 		if typ := value.Type(); typ != nil && typ.Kind() == tlps.TypeArray {
-			payload["mixed"] = typ.IsMixed()
+			data["mixed"] = typ.IsMixed()
 		}
 	case tlps.CategoryObject:
-		payload["keys"] = nonNilStrings(value.Keys())
+		data["keys"] = nonNilStrings(value.Keys())
 		if typ := value.Type(); typ != nil && typ.Kind() == tlps.TypeMap {
-			payload["mixed"] = typ.IsMixed()
+			data["mixed"] = typ.IsMixed()
 		}
 	}
-	addValueMetadata(payload, value)
-	return payload, nil
+	addValueMetadata(data, value)
+	return data, nil
 }
 
 func nestedDeclaredTypeIsObservable(typ *tlps.Type) bool {
@@ -557,83 +575,83 @@ func nestedDeclaredTypeIsObservable(typ *tlps.Type) bool {
 	}
 }
 
-func valueSummaryPayload(value *tlps.Value) (map[string]any, error) {
+func valueSummaryData(value *tlps.Value) (map[string]any, error) {
 	if value == nil {
 		return nil, fmt.Errorf("nil default or enum value in semantic record")
 	}
-	payload := map[string]any{"category": string(value.Category())}
+	data := map[string]any{"category": string(value.Category())}
 	switch value.Category() {
 	case tlps.CategoryNull:
-		payload["type"] = semanticType(value.Type())
+		data["type"] = semanticType(value.Type())
 	case tlps.CategoryString:
 		text, ok := value.StringValue()
 		if !ok {
-			return nil, fmt.Errorf("string summary has no string payload")
+			return nil, fmt.Errorf("string summary has no string data")
 		}
-		payload["value"] = text
+		data["value"] = text
 	case tlps.CategoryNumber:
 		number, ok := value.NumberValue()
 		if !ok {
-			return nil, fmt.Errorf("number summary has no number payload")
+			return nil, fmt.Errorf("number summary has no number data")
 		}
 		canonical, err := number.Canonical()
 		if err != nil {
 			return nil, fmt.Errorf("canonicalize number %q: %w", number, err)
 		}
-		payload["lexeme"] = number.String()
-		payload["canonical"] = canonical
+		data["lexeme"] = number.String()
+		data["canonical"] = canonical
 	case tlps.CategoryBool:
 		boolean, ok := value.BoolValue()
 		if !ok {
-			return nil, fmt.Errorf("bool summary has no bool payload")
+			return nil, fmt.Errorf("bool summary has no bool data")
 		}
-		payload["value"] = boolean
+		data["value"] = boolean
 	case tlps.CategoryArray:
-		payload["type"] = semanticType(value.Type())
-		payload["length"] = len(value.Children())
+		data["type"] = semanticType(value.Type())
+		data["length"] = len(value.Children())
 		if typ := value.Type(); typ != nil && typ.Kind() == tlps.TypeArray {
-			payload["mixed"] = typ.IsMixed()
+			data["mixed"] = typ.IsMixed()
 		}
 	case tlps.CategoryObject:
-		payload["type"] = semanticType(value.Type())
-		payload["keys"] = nonNilStrings(value.Keys())
+		data["type"] = semanticType(value.Type())
+		data["keys"] = nonNilStrings(value.Keys())
 		if typ := value.Type(); typ != nil && typ.Kind() == tlps.TypeMap {
-			payload["mixed"] = typ.IsMixed()
+			data["mixed"] = typ.IsMixed()
 		}
 	}
-	addValueMetadata(payload, value)
-	return payload, nil
+	addValueMetadata(data, value)
+	return data, nil
 }
 
-func addValueMetadata(payload map[string]any, value *tlps.Value) {
+func addValueMetadata(data map[string]any, value *tlps.Value) {
 	if enum := value.EnumName(); enum != "" {
-		payload["enum"] = enum
+		data["enum"] = enum
 	}
 	if member := value.EnumMember(); member != "" {
-		payload["member"] = member
+		data["member"] = member
 	}
 	if structure := value.StructName(); structure != "" {
-		payload["struct"] = structure
+		data["struct"] = structure
 		if value.Reference() == "" {
-			payload["forced"] = value.IsForced()
-			payload["absent_fields"] = nonNilStrings(value.AbsentFields())
+			data["forced"] = value.IsForced()
+			data["absent_fields"] = nonNilStrings(value.AbsentFields())
 		}
 	}
 	if dynamic := value.DynamicType(); dynamic != nil && value.UnionBranch() != "" {
-		payload["dynamic_type"] = dynamic.String()
-		payload["union_branch"] = value.UnionBranch()
+		data["dynamic_type"] = dynamic.String()
+		data["union_branch"] = value.UnionBranch()
 	}
 	if reference := value.Reference(); reference != "" {
-		payload["reference"] = reference
+		data["reference"] = reference
 	}
-	if value.Provenance() == "const reference" {
-		payload["provenance"] = value.Provenance()
+	if value.Origin() == "const reference" {
+		data["origin"] = value.Origin()
 	}
 	if value.IsExtra() {
-		payload["extra"] = true
+		data["extra"] = true
 	}
 	if discriminator := value.UnionDiscriminator(); discriminator != "" {
-		payload["discriminator"] = discriminator
+		data["discriminator"] = discriminator
 	}
 }
 
@@ -758,11 +776,11 @@ func sourceByteOffset(source []byte, line, column int) int {
 
 func classifyError(err error) string {
 	message := strings.ToLower(err.Error())
-	if strings.Contains(message, "value is not an explicit member of enum") {
+	if strings.Contains(message, "value is not a declared member of enum") {
 		return "enum-value-mismatch"
 	}
-	sentinels := []struct {
-		sentinel error
+	causes := []struct {
+		cause    error
 		category string
 	}{
 		{tlps.ErrDuplicateStructDefinition, "duplicate-struct"},
@@ -790,8 +808,8 @@ func classifyError(err error) string {
 		{tlps.ErrUnknownDiscriminator, "invalid-discriminator"},
 		{tlps.ErrDiscriminatorMismatch, "type-mismatch"},
 	}
-	for _, entry := range sentinels {
-		if errors.Is(err, entry.sentinel) {
+	for _, entry := range causes {
+		if errors.Is(err, entry.cause) {
 			return entry.category
 		}
 	}
@@ -799,6 +817,7 @@ func classifyError(err error) string {
 	case strings.Contains(message, "input exceeds configured limit"),
 		strings.Contains(message, "limit exceeded"),
 		strings.Contains(message, "exceeds configured limit"),
+		strings.Contains(message, "maximum object entry count exceeded"),
 		strings.Contains(message, "maximum type expression depth exceeded"),
 		strings.Contains(message, "value node limit exceeded"),
 		strings.Contains(message, "maximum value depth exceeded"):
@@ -838,7 +857,7 @@ func classifyError(err error) string {
 		return "default-not-final"
 	case strings.Contains(message, "default target"):
 		return "default-target"
-	case strings.Contains(message, "conflicts with builtin"):
+	case strings.Contains(message, "conflicts with a built-in"):
 		return "reserved-name"
 	case strings.Contains(message, "expected map key, got") && containsReservedToken(message):
 		return "reserved-object-key"
@@ -861,11 +880,11 @@ func containsReservedToken(message string) bool {
 	return false
 }
 
-func readErrorExpectation(path string) (errorExpectation, error) {
+func readExpectedError(path string) (errorExpectation, error) {
 	var expected errorExpectation
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return expected, fmt.Errorf("read error sidecar: %w", err)
+		return expected, fmt.Errorf("read error companion file: %w", err)
 	}
 	fields := make(map[string]string)
 	for lineNumber, line := range strings.Split(string(data), "\n") {
@@ -874,25 +893,25 @@ func readErrorExpectation(path string) (errorExpectation, error) {
 		}
 		parts := strings.SplitN(line, "=", 2)
 		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" {
-			return expected, fmt.Errorf("invalid error sidecar %s line %d", filepath.Base(path), lineNumber+1)
+			return expected, fmt.Errorf("invalid error companion file %s line %d", filepath.Base(path), lineNumber+1)
 		}
 		key := strings.TrimSpace(parts[0])
 		if _, exists := fields[key]; exists {
-			return expected, fmt.Errorf("error sidecar %s repeats %s", filepath.Base(path), key)
+			return expected, fmt.Errorf("error companion file %s repeats %s", filepath.Base(path), key)
 		}
 		fields[key] = strings.TrimSpace(parts[1])
 	}
 	if fields["category"] == "" {
-		return expected, fmt.Errorf("error sidecar %s is missing category", filepath.Base(path))
+		return expected, fmt.Errorf("error companion file %s is missing category", filepath.Base(path))
 	}
 	expected.category = fields["category"]
 	for _, key := range []string{"offset", "line", "column"} {
 		if fields[key] == "" {
-			return expected, fmt.Errorf("error sidecar %s is missing %s", filepath.Base(path), key)
+			return expected, fmt.Errorf("error companion file %s is missing %s", filepath.Base(path), key)
 		}
 		value, err := strconv.Atoi(fields[key])
 		if err != nil {
-			return expected, fmt.Errorf("error sidecar %s has invalid %s: %w", filepath.Base(path), key, err)
+			return expected, fmt.Errorf("error companion file %s has invalid %s: %w", filepath.Base(path), key, err)
 		}
 		switch key {
 		case "offset":
@@ -904,7 +923,7 @@ func readErrorExpectation(path string) (errorExpectation, error) {
 		}
 	}
 	if expected.offset < 0 || expected.line < 1 || expected.column < 1 {
-		return expected, fmt.Errorf("error sidecar %s has a non-positive position", filepath.Base(path))
+		return expected, fmt.Errorf("error companion file %s has a non-positive position", filepath.Base(path))
 	}
 	return expected, nil
 }
@@ -912,7 +931,7 @@ func readErrorExpectation(path string) (errorExpectation, error) {
 func parseLimits(path string, limits tlps.Limits) (tlps.Limits, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return limits, fmt.Errorf("read limits sidecar: %w", err)
+		return limits, fmt.Errorf("read limits companion file: %w", err)
 	}
 	seen := make(map[string]struct{})
 	for lineNumber, line := range strings.Split(string(data), "\n") {
@@ -922,19 +941,19 @@ func parseLimits(path string, limits tlps.Limits) (tlps.Limits, error) {
 		}
 		parts := strings.SplitN(line, "=", 2)
 		if len(parts) != 2 {
-			return limits, fmt.Errorf("invalid limits sidecar %s line %d", filepath.Base(path), lineNumber+1)
+			return limits, fmt.Errorf("invalid limits companion file %s line %d", filepath.Base(path), lineNumber+1)
 		}
 		key := strings.TrimSpace(parts[0])
 		if key == "" {
-			return limits, fmt.Errorf("invalid limits sidecar %s line %d", filepath.Base(path), lineNumber+1)
+			return limits, fmt.Errorf("invalid limits companion file %s line %d", filepath.Base(path), lineNumber+1)
 		}
 		if _, exists := seen[key]; exists {
-			return limits, fmt.Errorf("limits sidecar %s repeats %s", filepath.Base(path), key)
+			return limits, fmt.Errorf("limits companion file %s repeats %s", filepath.Base(path), key)
 		}
 		seen[key] = struct{}{}
 		value, err := strconv.Atoi(strings.TrimSpace(parts[1]))
 		if err != nil || value < 0 {
-			return limits, fmt.Errorf("invalid limits sidecar %s line %d", filepath.Base(path), lineNumber+1)
+			return limits, fmt.Errorf("invalid limits companion file %s line %d", filepath.Base(path), lineNumber+1)
 		}
 		switch key {
 		case "max_input_bytes":

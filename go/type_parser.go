@@ -44,6 +44,12 @@ func (d *decoder) parseTypeExpression() (*Type, error) {
 	}
 	branches := []*Type{left}
 	for d.peekIs(token.PIPE) {
+		if len(branches) == 1 {
+			if d.totalUnionBranches >= d.limits.MaxTotalUnionBranches {
+				return nil, d.newDecodeError(d.curToken.Position, "total union branch limit exceeded")
+			}
+			d.totalUnionBranches++
+		}
 		d.nextToken()
 		if !d.advanceTypeStart() {
 			return nil, d.allErrors()
@@ -52,7 +58,11 @@ func (d *decoder) parseTypeExpression() (*Type, error) {
 		if err != nil {
 			return nil, err
 		}
+		if d.totalUnionBranches >= d.limits.MaxTotalUnionBranches {
+			return nil, d.newDecodeError(d.curToken.Position, "total union branch limit exceeded")
+		}
 		branches = append(branches, right)
+		d.totalUnionBranches++
 		if len(branches) > d.limits.MaxUnionBranches {
 			return nil, d.newDecodeError(d.curToken.Position, "union branch limit exceeded")
 		}
@@ -65,7 +75,7 @@ func (d *decoder) parseTypeExpression() (*Type, error) {
 
 func (d *decoder) advanceTypeStart() bool {
 	if d.peekToken.Type == token.EOF {
-		d.errors = append(d.errors, *d.newDecodeError(d.peekToken.Position, "expected type expression, got EOF"))
+		d.appendError(d.newDecodeError(d.peekToken.Position, "expected type expression, got EOF"))
 		return false
 	}
 	d.nextToken()

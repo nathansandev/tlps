@@ -6,6 +6,7 @@ import (
 	"os"
 	"reflect"
 
+	"github.com/nathansandev/tlps/go/lexer"
 	"github.com/nathansandev/tlps/go/token"
 )
 
@@ -15,7 +16,7 @@ import (
 type Document struct {
 	source       string
 	names        []string
-	values       map[string]*positionedValue
+	values       map[string]*valueNode
 	positions    map[string]token.Position
 	defaultName  string
 	limits       Limits
@@ -32,10 +33,21 @@ func Parse(data []byte) (*Document, error) {
 func ParseWithLimits(data []byte, limits Limits) (*Document, error) {
 	limits = normalizeLimits(limits)
 	if int64(len(data)) > limits.MaxInputBytes {
-		return nil, fmt.Errorf("tlps: input exceeds configured limit")
+		return nil, inputLimitDiagnostic()
 	}
 	d := newDecoder(string(data))
 	d.limits = limits
+	// newDecoder primes the token lookahead using default limits. Re-prime it
+	// after installing caller limits so token accounting is operation-scoped.
+	d.l = lexer.New(d.input)
+	d.curToken = token.Token{}
+	d.peekToken = token.Token{}
+	d.tokens = 0
+	d.tokenLimitReported = false
+	d.nextToken()
+	d.nextToken()
+	d.budget = newTraversalBudget(limits)
+	d.converter = &converter{budget: d.budget}
 	return d.parseDocument()
 }
 
@@ -58,7 +70,7 @@ func ParseFileWithLimits(path string, limits Limits) (*Document, error) {
 		return nil, fmt.Errorf("tlps: %w", err)
 	}
 	if int64(len(data)) > limits.MaxInputBytes {
-		return nil, fmt.Errorf("tlps: input exceeds configured limit")
+		return nil, inputLimitDiagnostic()
 	}
 	return ParseWithLimits(data, limits)
 }
@@ -154,7 +166,7 @@ func (d *Document) Root() *Value {
 	if d == nil {
 		return nil
 	}
-	node := &positionedValue{kind: valueObject, object: make(map[string]*positionedValue, len(d.names)), keyPos: make(map[string]token.Position, len(d.names)), keyQuoted: make(map[string]bool, len(d.names)), objectKeys: append([]string(nil), d.names...), typ: compositeType(TypeMap, BuiltinType("any")), provenance: "document root"}
+	node := &valueNode{kind: valueObject, object: make(map[string]*valueNode, len(d.names)), keyPos: make(map[string]token.Position, len(d.names)), keyQuoted: make(map[string]bool, len(d.names)), objectKeys: append([]string(nil), d.names...), typ: compositeType(TypeMap, BuiltinType("any")), origin: "document root"}
 	for _, name := range d.names {
 		if view := d.Value(name); view != nil {
 			node.object[name] = view.node
@@ -167,7 +179,7 @@ func (d *Document) Root() *Value {
 
 // Equal compares the ordered declarations, constants, and default selector
 // using typed semantic equality. Source formatting, spans, and reference
-// positions are not value semantics, but the complete retained schema payload
+// positions are not value semantics, but the complete retained schema data
 // (struct fields and defaults, enum members, alias and union targets) is
 // compared, so identity loss cannot pass as equality.
 func (d *Document) Equal(other *Document) bool {
@@ -245,7 +257,7 @@ func (d *Document) Decode(v any) error {
 	worker := newDecoder(d.source)
 	worker.limits = d.limits
 	worker.budget = newTraversalBudget(d.limits)
-	worker.materializer = &materializer{budget: worker.budget}
+	worker.converter = &converter{budget: worker.budget}
 	if rv.Kind() == reflect.Struct {
 		for _, name := range d.names {
 			field, ok := worker.resolveField(rv, name)
@@ -285,7 +297,7 @@ func (d *Document) DecodeNamed(name string, v any) error {
 	worker := newDecoder(d.source)
 	worker.limits = d.limits
 	worker.budget = newTraversalBudget(d.limits)
-	worker.materializer = &materializer{budget: worker.budget}
+	worker.converter = &converter{budget: worker.budget}
 	return worker.setGoValue(value, rv)
 }
 
@@ -305,20 +317,20 @@ func destination(v any) (reflect.Value, error) {
 	return rv.Elem(), nil
 }
 
-func setMapEntry(d *decoder, rv reflect.Value, key string, value *positionedValue) error {
+func setMapEntry(d *decoder, rv reflect.Value, key string, value *valueNode) error {
 	mapKey := reflect.ValueOf(key).Convert(rv.Type().Key())
 	if rv.Type().Elem().Kind() == reflect.Interface {
 		if rv.Type().Elem().NumMethod() != 0 {
-			return d.newDecodeError(valuePosition(value), "cannot decode into non-empty interface %s", rv.Type().Elem())
+			return d.newDecodeError(valuePosition(value), "cannot decode into an interface with methods %s", rv.Type().Elem())
 		}
-		materialized, err := d.materializer.clone(value)
+		converted, err := d.converter.clone(value)
 		if err != nil {
-			return d.positionedTraversalError(valuePosition(value), err)
+			return d.valueTraversalError(valuePosition(value), err)
 		}
-		if materialized == nil {
+		if converted == nil {
 			rv.SetMapIndex(mapKey, reflect.Zero(rv.Type().Elem()))
 		} else {
-			rv.SetMapIndex(mapKey, reflect.ValueOf(materialized))
+			rv.SetMapIndex(mapKey, reflect.ValueOf(converted))
 		}
 		return nil
 	}

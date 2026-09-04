@@ -80,7 +80,7 @@ func TestStructErrorContext(t *testing.T) {
 	cases := []struct {
 		name     string
 		input    string
-		sentinel error
+		cause    error
 		mustHave string
 	}{
 		{"unknown field has position and field name", `
@@ -98,7 +98,7 @@ func TestStructErrorContext(t *testing.T) {
 			var cfg struct {
 				P structDefPoint `tlps:"p"`
 			}
-			err := assertUnmarshalError(t, tc.input, &cfg, tc.sentinel)
+			err := assertUnmarshalError(t, tc.input, &cfg, tc.cause)
 			assertPositionalError(t, err, tc.mustHave)
 		})
 	}

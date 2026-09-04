@@ -11,21 +11,28 @@ import (
 
 // Lexer scans .tlps source text and produces tokens.
 type Lexer struct {
-	input   []rune
-	pos     int
-	ch      rune
-	atEOF   bool
-	line    int
-	column  int
-	err     string
-	errPos  token.Position
-	errSeen bool
+	input       []rune
+	byteOffsets []int
+	pos         int
+	ch          rune
+	atEOF       bool
+	line        int
+	column      int
+	err         string
+	errPos      token.Position
+	errSeen     bool
 }
 
 // New creates a lexer for input. Source is checked before conversion to runes,
 // because converting invalid UTF-8 to []rune would silently replace bytes.
 func New(input string) *Lexer {
-	l := &Lexer{input: []rune(input), line: 1}
+	runes := []rune(input)
+	byteOffsets := make([]int, 0, len(runes)+1)
+	for offset := range input {
+		byteOffsets = append(byteOffsets, offset)
+	}
+	byteOffsets = append(byteOffsets, len(input))
+	l := &Lexer{input: runes, byteOffsets: byteOffsets, line: 1}
 	if !utf8.ValidString(input) {
 		for i := 0; i < len(input); {
 			r, size := utf8.DecodeRuneInString(input[i:])
@@ -46,7 +53,7 @@ func New(input string) *Lexer {
 }
 
 func invalidPosition(input string, offset int) token.Position {
-	pos := token.Position{Line: 1, Column: 1, Offset: utf8.RuneCountInString(input[:offset])}
+	pos := token.Position{Line: 1, Column: 1, Offset: offset}
 	for i := 0; i < offset; {
 		r, size := utf8.DecodeRuneInString(input[i:])
 		if r == '\r' {
@@ -77,7 +84,7 @@ func (l *Lexer) NextToken() token.Token {
 	l.skipComment()
 	if l.err != "" && !l.errSeen {
 		l.errSeen = true
-		return token.Token{Type: token.ILLEGAL, Literal: l.err, Position: l.errPos}
+		return token.Token{Type: token.ILLEGAL, Literal: l.err, Position: l.errPos, End: l.errEndPosition()}
 	}
 
 	pos := l.position()
@@ -129,44 +136,44 @@ func (l *Lexer) NextToken() token.Token {
 	case '-':
 		if isDigit(l.peekChar()) {
 			tok.Type = token.NUMBER
-			tok.Literal = l.readNumber()
+			tok.Literal = l.readNumber(pos)
 			tok.Position = pos
 			if l.err != "" {
 				tok.Type = token.ILLEGAL
 				tok.Literal = l.err
 				l.errSeen = true
 			}
-			return tok
+			return l.finishToken(tok)
 		}
 		tok = newToken(token.ILLEGAL, l.ch, pos)
 	default:
 		if isLetter(l.ch) {
 			literal := l.readIdentifier()
 			tok = token.Token{Type: token.LookupIdent(literal), Literal: literal, Position: pos}
-			return tok
+			return l.finishToken(tok)
 		}
 		if isDigit(l.ch) {
 			tok.Type = token.NUMBER
-			tok.Literal = l.readNumber()
+			tok.Literal = l.readNumber(pos)
 			tok.Position = pos
 			if l.err != "" {
 				tok.Type = token.ILLEGAL
 				tok.Literal = l.err
 				l.errSeen = true
 			}
-			return tok
+			return l.finishToken(tok)
 		}
 		if l.ch >= utf8.RuneSelf {
 			l.setError(pos, "non-ASCII identifier character")
 			tok = token.Token{Type: token.ILLEGAL, Literal: l.err, Position: pos}
 			l.errSeen = true
 			l.readChar()
-			return tok
+			return l.finishToken(tok)
 		}
 		tok = newToken(token.ILLEGAL, l.ch, pos)
 	}
 	l.readChar()
-	return tok
+	return l.finishToken(tok)
 }
 
 // Position returns the current lexer position.
@@ -176,7 +183,49 @@ func (l *Lexer) Position() token.Position { return l.position() }
 func (l *Lexer) Err() (token.Position, string) { return l.errPos, l.err }
 
 func (l *Lexer) position() token.Position {
-	return token.Position{Line: l.line, Column: l.column, Offset: l.pos - 1}
+	index := l.pos - 1
+	if index < 0 {
+		index = 0
+	}
+	if index > len(l.input) {
+		index = len(l.input)
+	}
+	column := l.column
+	if l.atEOF {
+		column++
+		if column < 1 {
+			column = 1
+		}
+	}
+	return token.Position{Line: l.line, Column: column, Offset: l.byteOffset(index)}
+}
+
+func (l *Lexer) byteOffset(runeIndex int) int {
+	if runeIndex < 0 {
+		return 0
+	}
+	if runeIndex >= len(l.byteOffsets) {
+		return l.byteOffsets[len(l.byteOffsets)-1]
+	}
+	return l.byteOffsets[runeIndex]
+}
+
+func (l *Lexer) endPosition() token.Position { return l.position() }
+
+func (l *Lexer) errEndPosition() token.Position {
+	end := l.errPos
+	if end.Offset < len(l.byteOffsets)-1 {
+		end.Offset++
+		end.Column++
+	}
+	return end
+}
+
+func (l *Lexer) finishToken(tok token.Token) token.Token {
+	if tok.End == (token.Position{}) {
+		tok.End = l.endPosition()
+	}
+	return tok
 }
 
 func (l *Lexer) readChar() {
@@ -235,14 +284,14 @@ func (l *Lexer) readString(start token.Position) string {
 	}
 }
 
-func (l *Lexer) readNumber() string {
-	start := l.pos - 1
+func (l *Lexer) readNumber(startPos token.Position) string {
+	startRune := l.pos - 1
 	for !l.atEOF && !isNumberBoundary(l.ch) {
 		l.readChar()
 	}
-	literal := string(l.input[start : l.pos-1])
+	literal := string(l.input[startRune : l.pos-1])
 	if !validNumber(literal) {
-		l.setError(token.Position{Line: l.line, Column: l.column - len([]rune(literal)), Offset: start - 1}, "invalid number literal "+strconv.Quote(literal))
+		l.setError(startPos, "invalid number literal "+strconv.Quote(literal))
 	}
 	return literal
 }

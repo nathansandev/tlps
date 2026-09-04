@@ -3,7 +3,7 @@ schema	/types/Port	{"kind":"alias","name":"Port","underlying":"uint16","identity
 schema	/types/Server	{"kind":"struct","name":"Server","identity":"struct:Server","fields":["port","host"]}
 field	/types/Server/fields/port	{"name":"port","type":"Port","required":false,"optional":false,"has_default":true,"default":{"category":"number","lexeme":"80","canonical":"80"}}
 field	/types/Server/fields/host	{"name":"host","type":"string","required":false,"optional":false,"has_default":true,"default":{"category":"string","value":"localhost"}}
-schema	/types/Mode	{"kind":"enum","name":"Mode","backing":"string","identity":"enum:Mode","members":["dev","prod"]}
+schema	/types/Mode	{"kind":"enum","name":"Mode","underlying":"string","identity":"enum:Mode","members":["dev","prod"]}
 enum-member	/types/Mode/members/0	{"name":"dev","value":{"category":"string","value":"dev"}}
 enum-member	/types/Mode/members/1	{"name":"prod","value":{"category":"string","value":"prod"}}
 declaration	/declarations/0	{"index":0,"kind":"type","name":"Port","declared_type":"uint16","inferred_type":"Port","dependencies":[]}

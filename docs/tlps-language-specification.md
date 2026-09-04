@@ -137,11 +137,11 @@ struct-field = identifier, ":", type-expression, [ "=", value ]
 
 type-declaration = "type", identifier, "=", type-expression, [ ";" ] ;
 
-enum-declaration = "enum", identifier, ":", enum-backing, "{",
+enum-declaration = "enum", identifier, ":", enum-underlying, "{",
                    [ enum-members ], "}", [ ";" ] ;
 enum-members = enum-member, { [ ";" ], enum-member }, [ ";" ] ;
 enum-member = identifier, "=", ( string-literal | number-literal ) ;
-enum-backing = "string" | integer-type ;
+enum-underlying = "string" | integer-type ;
 integer-type = "int8" | "int16" | "int32" | "int64"
              | "uint8" | "uint16" | "uint32" | "uint64" ;
 
@@ -217,7 +217,7 @@ explicit `null` value.
 
 An untyped default infers the field type from its value. A typed default is
 validated against the declared type. Defaults are applied when a struct is
-instantiated and are independently materialized for separate instantiations.
+instantiated and are independently converted for separate instantiations.
 
 `Name{...}` is strict instantiation. Every supplied field must be declared by
 the named schema. `Name!{...}` is forced instantiation. It admits unknown
@@ -250,7 +250,7 @@ one match produces an ambiguous-type error. There is no branch-priority rule.
 
 ### Enums
 
-An enum backing type is exactly `string` or one of the eight sized integer
+An enum underlying type is exactly `string` or one of the eight sized integer
 types. The declaration may be empty. Each member has an explicit string or
 number literal, and both member names and normalized member values must be
 unique. A value of an enum type must match one of its explicit members.
@@ -276,16 +276,16 @@ TLPS values have one of these categories:
 An identifier in value position is only a reference to an earlier constant.
 Expressions, operators, calls, and arbitrary identifiers are rejected.
 
-### Type descriptors
+### Type descriptions
 
-The builtin types are `any`, `null`, `bool`, `string`, `number`, `int8`,
+The built-in types are `any`, `null`, `bool`, `string`, `number`, `int8`,
 `int16`, `int32`, `int64`, `uint8`, `uint16`, `uint32`, `uint64`, `float32`,
 and `float64`. Composite types are `array<T>`, `map<T>`, `tuple<T...>`, and
 `optional<T>`. Named aliases, structs, enums, and unions retain nominal
 identity.
 
-`optional<T>` is a field-presence type. It is valid only as the effective outer
-type of a struct field, cannot contain another optional, and cannot occur
+`optional<T>` is a field-presence type. It is valid only as the outermost type
+of a struct field, cannot contain another optional, and cannot occur
 inside another composite or union type. It is not a top-level constant type.
 The `null` type is separate and may be used where a value category of null is
 required.
@@ -336,7 +336,7 @@ The public `Number` operations have these meanings:
 ### References and exposure
 
 References share the immutable parsed value tree internally. Each public
-materialization or typed decode receives independent mutable collection values,
+conversion or typed decode receives independent mutable collection values,
 so modifying one exposed reference does not modify another. Source positions
 for nested keys and values are retained for later diagnostics.
 
@@ -357,7 +357,7 @@ explicit tag.
 
 When decoding to `map[string]any` or an empty interface, strings, booleans,
 arrays, objects, and null retain their natural Go forms, while numbers are
-`tlps.Number` values. A non-empty interface, a non-string map key type, an
+`tlps.Number` values. An interface with methods, a non-string map key type, an
 unexported destination field, or an unmatched struct field is rejected.
 Null assigns to pointers and empty interfaces. Assigning null to a non-pointer
 destination is rejected with a diagnostic that suggests a pointer type.
@@ -432,13 +432,13 @@ The parser uses these exact message templates for common structural errors;
 | Enum comma separator | `enum members require semicolon terminators` |
 | Invalid value identifier | `expected literal value, got IDENT ("...")` |
 
-### Semantic messages and sentinels
+### Semantic messages and matching errors
 
-The implementation exposes sentinel errors for machine matching with
-`errors.Is`. Their human-readable messages are independent of the sentinel
+The implementation exposes matching errors for machine matching with
+`errors.Is`. Their human-readable messages are independent of the cause
 text and are listed here:
 
-| Sentinel | Human-readable message template |
+| Cause | Human-readable message template |
 |---|---|
 | `ErrDuplicateStructDefinition` | `duplicate struct definition: 'Name'` |
 | `ErrDuplicateField` | `duplicate field 'field' in struct 'Name'` |
@@ -448,13 +448,13 @@ text and are listed here:
 | `ErrDuplicateKey` | `duplicate object key 'key'` |
 | `ErrDuplicateDeclaration` | `duplicate declaration: Name` or `duplicate const declaration: Name` |
 | `ErrDuplicateEnumMember` | `duplicate enum member "member"` or `duplicate enum value in "Enum"` |
-| `ErrUnknownType` | `unknown type "Name"`, `type constructor "Name" is not portable`, or a builtin-shadowing message |
+| `ErrUnknownType` | `unknown type "Name"`, `type constructor "Name" is not portable`, or a built-in-name conflict message |
 | `ErrTypeArity` | Constructor-specific exact-one or tuple-at-least-one message |
 | `ErrTypeDepth` | `maximum type expression depth exceeded` |
-| `ErrTypeMismatch` | `value of category category is not assignable to Type`, `value does not match exactly one branch of Type`, or a more specific validation message |
+| `ErrTypeMismatch` | `value of category category cannot be assigned to Type`, `value does not match exactly one branch of Type`, or a more specific validation message |
 | `ErrNumericRange` | `number "..." is not an integer`, `number "..." is outside Type range`, or `number "..." cannot be represented as floatN` |
 | `ErrEmptyInference` | `empty array requires a contextual array or tuple type` or `empty map requires a contextual map or struct type` |
-| `ErrInvalidOptional` | `optional is only valid as the effective outer type of a struct field`, `optional is only valid for struct fields`, or `optional cannot contain optional` |
+| `ErrInvalidOptional` | `optional may only be the outermost type of a struct field`, `optional is only valid for struct fields`, or `optional cannot contain optional` |
 | `ErrInvalidOptionalDefault` | `optional field "field" cannot have a default` |
 | `ErrAmbiguousType` | `value matches multiple branches of Type` |
 | `ErrMissingRequiredField` | `missing required field "field" in struct Name` |
@@ -541,7 +541,7 @@ default.
 | `MaxMapEntries` | 100,000 | Entries in one parsed object or map. |
 | `MaxArrayEntries` | 100,000 | Elements in one parsed array. |
 | `MaxStringBytes` | 1 MiB | Decoded strings and object keys. |
-| `MaxValueNodes` | 1,000,000 | Parsed value nodes and shared traversal work for typed decoding, materialization, and document encoding. |
+| `MaxValueNodes` | 1,000,000 | Parsed value nodes and shared traversal work for typed decoding, conversion, and document encoding. |
 | `MaxEnumMembers` | 10,000 | Members in one enum. |
 | `MaxUnionBranches` | 1,024 | Branches in a union. |
 
@@ -560,9 +560,9 @@ The exact limit diagnostics are:
 | String | `string length exceeds configured limit` |
 | Object key | `object key length exceeds configured limit` |
 | Array entries | `array entry limit exceeded` |
-| Object entries | `object entry limit exceeded` |
-| Traversal nodes | `value node limit exceeded during typed decoding`, `value node limit exceeded during materialization`, or `value node limit exceeded during canonical encoding` |
-| Traversal depth | `maximum value depth exceeded during typed decoding`, `maximum value depth exceeded during materialization`, or `maximum value depth exceeded during canonical encoding` |
+| Object entries | `maximum object entry count exceeded` |
+| Traversal nodes | `value node limit exceeded during typed decoding`, `value node limit exceeded during conversion`, or `value node limit exceeded during canonical encoding` |
+| Traversal depth | `maximum value depth exceeded during typed decoding`, `maximum value depth exceeded during conversion`, or `maximum value depth exceeded during canonical encoding` |
 
 Parsing and each later decode or encoding operation use their own traversal
 budget. Reference expansion is charged for the expanded values, not merely

@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestTypedStructFieldsAndRecursiveDescriptorHook(t *testing.T) {
+func TestTypedStructFieldsAndRecursiveTypeDescriptionHook(t *testing.T) {
 	doc, err := Parse([]byte(`struct Node { value: int64 next: optional<Node> } const root = Node{value = 1};`))
 	if err != nil {
 		t.Fatal(err)
@@ -50,9 +50,9 @@ func TestUnmarshalStructDefinition(t *testing.T) {
 	}
 
 	errCases := []struct {
-		name     string
-		input    string
-		sentinel error
+		name  string
+		input string
+		cause error
 	}{
 		{"duplicate field", `struct Bad { x = 1; x = 2 }`, ErrDuplicateField},
 		{"duplicate struct definition", `
@@ -66,7 +66,7 @@ func TestUnmarshalStructDefinition(t *testing.T) {
 	for _, tc := range errCases {
 		t.Run("error/"+tc.name, func(t *testing.T) {
 			var cfg struct{}
-			_ = assertUnmarshalError(t, tc.input, &cfg, tc.sentinel)
+			_ = assertUnmarshalError(t, tc.input, &cfg, tc.cause)
 		})
 	}
 }

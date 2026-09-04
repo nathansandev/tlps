@@ -145,7 +145,7 @@ func main() {
 
 `ParseFile` uses `DefaultLimits`. Use `ParseFileWithLimits` for untrusted files
 or applications that need a smaller input, depth, declaration, collection,
-string, or materialization budget.
+string, or conversion budget.
 
 Older releases exposed `UnmarshalFile`. Migrate by calling `ParseFile` (or
 `ParseFileWithLimits`) and then `Decode`, `DecodeNamed`, or `DecodeDefault`.

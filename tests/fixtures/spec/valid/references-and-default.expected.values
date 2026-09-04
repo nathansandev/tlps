@@ -4,7 +4,7 @@ value	/values/base	{"category":"object","type":"map<any>","keys":["value","label
 value	/values/base/value	{"category":"number","type":"number","lexeme":"1_000","canonical":"1000"}
 value	/values/base/label	{"category":"string","type":"string","value":"base"}
 declaration	/declarations/1	{"index":1,"kind":"const","name":"copy","declared_type":null,"inferred_type":"map<any>","dependencies":["base"],"reference":"base","value_path":"/values/copy"}
-value	/values/copy	{"category":"object","type":"map<any>","reference":"base","provenance":"const reference","keys":["value","label"],"mixed":true}
+value	/values/copy	{"category":"object","type":"map<any>","reference":"base","origin":"const reference","keys":["value","label"],"mixed":true}
 value	/values/copy/value	{"category":"number","type":"number","lexeme":"1_000","canonical":"1000"}
 value	/values/copy/label	{"category":"string","type":"string","value":"base"}
 declaration	/declarations/2	{"index":2,"kind":"const","name":"list","declared_type":null,"inferred_type":"array<map<any>>","dependencies":["base","copy"],"value_path":"/values/list"}

@@ -7,8 +7,8 @@ func (d *decoder) addDeclaration(record *Declaration) {
 	d.declarationRecords = append(d.declarationRecords, record)
 }
 
-func (d *decoder) addConstDeclaration(name string, pos token.Position, declared, inferred *Type, value *positionedValue, refPos token.Position) {
-	d.addDeclaration(&Declaration{kind: DeclarationConst, name: name, span: SourceSpan{Start: pos, End: d.curToken.Position}, declaredType: declared, inferredType: inferred, value: value, refPos: refPos})
+func (d *decoder) addConstDeclaration(name string, pos token.Position, declared, inferred *Type, value *valueNode, refPos token.Position) {
+	d.addDeclaration(&Declaration{kind: DeclarationConst, name: name, span: SourceSpan{Start: pos, End: tokenEndPosition(d.curToken)}, declaredType: declared, inferredType: inferred, value: value, refPos: refPos})
 }
 
 func (d *decoder) parseTypeDeclaration() error {
@@ -24,12 +24,14 @@ func (d *decoder) parseTypeDeclaration() error {
 		return d.newDecodeError(pos, "type name length exceeds configured limit")
 	}
 	if d.declared[name] {
-		return d.newTaggedError(pos, ErrDuplicateDeclaration, "duplicate declaration: %s", name)
+		err := d.newTaggedError(pos, ErrDuplicateDeclaration, "duplicate declaration: %s", name)
+		return d.addRelated(err, d.declaredPositions[name], "first declaration")
 	}
 	if isReservedTypeName(name) {
-		return d.newTaggedError(pos, ErrUnknownType, "type declaration cannot shadow builtin type %q", name)
+		return d.newTaggedError(pos, ErrUnknownType, "type declaration cannot use a built-in type name %q", name)
 	}
 	d.declared[name] = true
+	d.declaredPositions[name] = pos
 	if !d.expectPeek(token.ASSIGN) {
 		return d.allErrors()
 	}
@@ -41,13 +43,13 @@ func (d *decoder) parseTypeDeclaration() error {
 		return err
 	}
 	if typ.kind != TypeOptional && invalidOptionalNested(typ) {
-		return d.newTaggedError(pos, ErrInvalidOptional, "optional is only valid as the effective outer type of a struct field")
+		return d.newTaggedError(pos, ErrInvalidOptional, "optional may only be the outermost type of a struct field")
 	}
 	var named *Type
 	var alias *Type
 	if typ.kind == TypeUnion && typ.name == "" {
 		// A right side containing `|` defines a named general union, which
-		// is a distinct descriptor from an alias over the same branches.
+		// is a distinct type description from an alias over the same branches.
 		branches := flattenUnionBranches(typ.branches)
 		if len(branches) > d.limits.MaxUnionBranches {
 			return d.newDecodeError(pos, "union branch limit exceeded")
@@ -68,7 +70,7 @@ func (d *decoder) parseTypeDeclaration() error {
 		named = alias
 	}
 	d.typeRegistry[name] = named
-	d.addDeclaration(&Declaration{kind: DeclarationType, name: name, span: SourceSpan{Start: pos, End: d.curToken.Position}, alias: alias, declaredType: typ, inferredType: named, dependencies: typeDependencies(typ)})
+	d.addDeclaration(&Declaration{kind: DeclarationType, name: name, span: SourceSpan{Start: pos, End: tokenEndPosition(d.curToken)}, alias: alias, declaredType: typ, inferredType: named, dependencies: typeDependencies(typ)})
 	return nil
 }
 
@@ -124,27 +126,29 @@ func (d *decoder) parseEnumDeclaration() error {
 		return d.newDecodeError(pos, "enum name length exceeds configured limit")
 	}
 	if d.declared[name] {
-		return d.newTaggedError(pos, ErrDuplicateDeclaration, "duplicate declaration: %s", name)
+		err := d.newTaggedError(pos, ErrDuplicateDeclaration, "duplicate declaration: %s", name)
+		return d.addRelated(err, d.declaredPositions[name], "first declaration")
 	}
 	if isReservedTypeName(name) {
-		return d.newDecodeError(pos, "enum name %q conflicts with builtin type", name)
+		return d.newDecodeError(pos, "enum name %q conflicts with a built-in type", name)
 	}
 	d.declared[name] = true
+	d.declaredPositions[name] = pos
 	if !d.expectPeek(token.COLON) || !d.advanceTypeStart() {
 		return d.allErrors()
 	}
-	backing, err := d.parseTypeExpression()
+	underlying, err := d.parseTypeExpression()
 	if err != nil {
 		return err
 	}
-	if !isEnumBacking(backing) {
-		return d.newDecodeError(pos, "invalid enum backing type %s", backing)
+	if !isEnumUnderlying(underlying) {
+		return d.newDecodeError(pos, "invalid enum underlying type %s", underlying)
 	}
 	if !d.expectPeek(token.LBRACE) {
 		return d.allErrors()
 	}
 	d.nextToken()
-	definition := &enumDefinition{name: name, backing: backing}
+	definition := &enumDefinition{name: name, underlying: underlying}
 	if d.curToken.Type == token.RBRACE {
 		return d.finishEnum(name, pos, definition)
 	}
@@ -159,9 +163,13 @@ func (d *decoder) parseEnumDeclaration() error {
 		if len(definition.members) >= d.limits.MaxEnumMembers {
 			return d.newDecodeError(memberPos, "enum member limit exceeded")
 		}
+		if d.totalEnumMembers >= d.limits.MaxTotalEnumMembers {
+			return d.newDecodeError(memberPos, "total enum member limit exceeded")
+		}
 		for _, member := range definition.members {
 			if member.name == memberName {
-				return d.newTaggedError(memberPos, ErrDuplicateEnumMember, "duplicate enum member %q", memberName)
+				err := d.newTaggedError(memberPos, ErrDuplicateEnumMember, "duplicate enum member %q", memberName)
+				return d.addRelated(err, member.pos, "first enum member")
 			}
 		}
 		if !d.expectPeek(token.ASSIGN) {
@@ -175,15 +183,17 @@ func (d *decoder) parseEnumDeclaration() error {
 		if err != nil {
 			return err
 		}
-		if err := d.validateValue(value, backing); err != nil {
+		if err := d.validateValue(value, underlying); err != nil {
 			return err
 		}
 		for _, member := range definition.members {
-			if equalPositionedValue(value, member.value) {
-				return d.newTaggedError(memberPos, ErrDuplicateEnumMember, "duplicate enum value in %q", name)
+			if equalValueNodes(value, member.value) {
+				err := d.newTaggedError(memberPos, ErrDuplicateEnumMember, "duplicate enum value in %q", name)
+				return d.addRelated(err, member.pos, "first enum value")
 			}
 		}
 		definition.members = append(definition.members, enumMember{name: memberName, value: value, pos: memberPos})
+		d.totalEnumMembers++
 		if d.peekIs(token.SEMICOLON) {
 			d.nextToken()
 		}
@@ -205,13 +215,13 @@ func (d *decoder) parseEnumDeclaration() error {
 }
 
 func (d *decoder) finishEnum(name string, pos token.Position, definition *enumDefinition) error {
-	d.typeRegistry[name] = namedType(TypeEnum, name, definition.backing)
+	d.typeRegistry[name] = namedType(TypeEnum, name, definition.underlying)
 	d.typeRegistry[name].enum = definition
-	d.addDeclaration(&Declaration{kind: DeclarationEnum, name: name, span: SourceSpan{Start: pos, End: d.curToken.Position}, enum: definition, declaredType: definition.backing, inferredType: d.typeRegistry[name]})
+	d.addDeclaration(&Declaration{kind: DeclarationEnum, name: name, span: SourceSpan{Start: pos, End: tokenEndPosition(d.curToken)}, enum: definition, declaredType: definition.underlying, inferredType: d.typeRegistry[name]})
 	return nil
 }
 
-func isEnumBacking(typ *Type) bool {
+func isEnumUnderlying(typ *Type) bool {
 	if typ == nil {
 		return false
 	}

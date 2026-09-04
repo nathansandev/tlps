@@ -178,17 +178,30 @@ func (d *decoder) validateUnionShape(typ *Type) error {
 	return nil
 }
 
-func shallowValue(v *positionedValue) *positionedValue {
+func shallowValue(v *valueNode) *valueNode {
 	if v == nil {
 		return nil
 	}
 	copy := *v
-	copy.array = append([]*positionedValue(nil), v.array...)
+	copy.array = append([]*valueNode(nil), v.array...)
 	copy.objectKeys = append([]string(nil), v.objectKeys...)
 	copy.absentFields = append([]string(nil), v.absentFields...)
 	copy.unionPath = append([]string(nil), v.unionPath...)
+	copy.path = v.path
+	if v.suppliedFields != nil {
+		copy.suppliedFields = make(map[string]bool, len(v.suppliedFields))
+		for key, supplied := range v.suppliedFields {
+			copy.suppliedFields[key] = supplied
+		}
+	}
+	if v.defaultFields != nil {
+		copy.defaultFields = make(map[string]*valueNode, len(v.defaultFields))
+		for key, value := range v.defaultFields {
+			copy.defaultFields[key] = value
+		}
+	}
 	if v.object != nil {
-		copy.object = make(map[string]*positionedValue, len(v.object))
+		copy.object = make(map[string]*valueNode, len(v.object))
 		for key, child := range v.object {
 			copy.object[key] = child
 		}
@@ -208,19 +221,19 @@ func shallowValue(v *positionedValue) *positionedValue {
 	return &copy
 }
 
-func copyValueTree(v *positionedValue) *positionedValue {
+func copyValueTree(v *valueNode) *valueNode {
 	if v == nil {
 		return nil
 	}
 	copy := *v
 	if v.array != nil {
-		copy.array = make([]*positionedValue, len(v.array))
+		copy.array = make([]*valueNode, len(v.array))
 		for i, child := range v.array {
 			copy.array[i] = copyValueTree(child)
 		}
 	}
 	if v.object != nil {
-		copy.object = make(map[string]*positionedValue, len(v.object))
+		copy.object = make(map[string]*valueNode, len(v.object))
 		for key, child := range v.object {
 			copy.object[key] = copyValueTree(child)
 		}
@@ -242,10 +255,23 @@ func copyValueTree(v *positionedValue) *positionedValue {
 	copy.objectKeys = append([]string(nil), v.objectKeys...)
 	copy.absentFields = append([]string(nil), v.absentFields...)
 	copy.unionPath = append([]string(nil), v.unionPath...)
+	copy.path = v.path
+	if v.suppliedFields != nil {
+		copy.suppliedFields = make(map[string]bool, len(v.suppliedFields))
+		for key, supplied := range v.suppliedFields {
+			copy.suppliedFields[key] = supplied
+		}
+	}
+	if v.defaultFields != nil {
+		copy.defaultFields = make(map[string]*valueNode, len(v.defaultFields))
+		for key, value := range v.defaultFields {
+			copy.defaultFields[key] = value
+		}
+	}
 	return &copy
 }
 
-func (d *decoder) inferValue(v *positionedValue) error {
+func (d *decoder) inferValue(v *valueNode) error {
 	if v == nil {
 		return nil
 	}
@@ -274,12 +300,12 @@ func (d *decoder) inferValue(v *positionedValue) error {
 		v.typ = BuiltinType("string")
 	case valueNumber:
 		if !validNumberLexeme(v.numberVal.String()) {
-			return d.newDecodeError(v.pos, "invalid number literal %q", v.numberVal)
+			return d.newValueError(v, "invalid number literal %q", v.numberVal)
 		}
 		v.typ = BuiltinType("number")
 	case valueArray:
 		if len(v.array) == 0 {
-			return d.newTaggedError(v.pos, ErrEmptyInference, "empty array requires a contextual array or tuple type")
+			return d.newTaggedValueError(v, ErrEmptyInference, "empty array requires a contextual array or tuple type")
 		}
 		for _, child := range v.array {
 			if err := d.inferValue(child); err != nil {
@@ -301,7 +327,7 @@ func (d *decoder) inferValue(v *positionedValue) error {
 		v.typ.mixed = !homogeneous
 	case valueObject:
 		if len(v.objectKeys) == 0 {
-			return d.newTaggedError(v.pos, ErrEmptyInference, "empty map requires a contextual map or struct type")
+			return d.newTaggedValueError(v, ErrEmptyInference, "empty map requires a contextual map or struct type")
 		}
 		for _, key := range v.objectKeys {
 			if err := d.inferValue(v.object[key]); err != nil {
@@ -326,9 +352,17 @@ func (d *decoder) inferValue(v *positionedValue) error {
 	return nil
 }
 
-func (d *decoder) validateValue(v *positionedValue, expected *Type) error {
+func (d *decoder) validateValue(v *valueNode, expected *Type) error {
 	if v == nil || expected == nil {
 		return nil
+	}
+	if err := d.budget.chargeValidation(v.pos); err != nil {
+		return d.valueTraversalError(v.pos, err)
+	}
+	if d.unionWorkDepth > 0 {
+		if err := d.budget.chargeUnion(v.pos); err != nil {
+			return d.valueTraversalError(v.pos, err)
+		}
 	}
 	if v.typ == nil {
 		if err := d.inferValue(v); err != nil && v.kind != valueArray && v.kind != valueObject {
@@ -340,10 +374,10 @@ func (d *decoder) validateValue(v *positionedValue, expected *Type) error {
 		// have no inferable element type and must fail here, including when
 		// nested inside a value validated under `any`.
 		if v.kind == valueArray && len(v.array) == 0 {
-			return d.newTaggedError(v.pos, ErrEmptyInference, "empty array requires a contextual array or tuple type")
+			return d.newTaggedValueError(v, ErrEmptyInference, "empty array requires a contextual array or tuple type")
 		}
 		if v.kind == valueObject && len(v.objectKeys) == 0 && v.structName == "" {
-			return d.newTaggedError(v.pos, ErrEmptyInference, "empty map requires a contextual map or struct type")
+			return d.newTaggedValueError(v, ErrEmptyInference, "empty map requires a contextual map or struct type")
 		}
 		if v.kind == valueArray {
 			for _, child := range v.array {
@@ -399,7 +433,10 @@ func (d *decoder) validateValue(v *positionedValue, expected *Type) error {
 			return d.typeMismatch(v, expected)
 		}
 		if err := validateNumeric(v.numberVal, expected.kind); err != nil {
-			return d.newTaggedError(numericErrorPosition(v.pos), numericSentinel(expected.kind), "%s", err)
+			diagnostic := d.newTaggedValueError(v, numericCause(expected.kind), "%s", err)
+			diagnostic.pos = numericErrorPosition(diagnostic.pos)
+			diagnostic.span = pointSpan(diagnostic.pos)
+			return diagnostic
 		}
 		if expected.kind == TypeFloat32 {
 			converted, _ := v.numberVal.Float32()
@@ -420,7 +457,7 @@ func (d *decoder) validateValue(v *positionedValue, expected *Type) error {
 			return d.typeMismatch(v, expected)
 		}
 		if v.typ != nil && v.typ.kind == TypeArray && v.typ.mixed && expected.args[0].kind != TypeAny {
-			return d.newTaggedError(v.pos, ErrTypeMismatch, "mixed array cannot be narrowed to %s", expected.String())
+			return d.newTaggedValueError(v, ErrTypeMismatch, "mixed array cannot be narrowed to %s", expected.String())
 		}
 		for _, child := range v.array {
 			if err := d.validateValue(child, expected.args[0]); err != nil {
@@ -432,7 +469,7 @@ func (d *decoder) validateValue(v *positionedValue, expected *Type) error {
 			return d.typeMismatch(v, expected)
 		}
 		if v.typ != nil && v.typ.kind == TypeMap && v.typ.mixed && expected.args[0].kind != TypeAny {
-			return d.newTaggedError(v.pos, ErrTypeMismatch, "mixed map cannot be narrowed to %s", expected.String())
+			return d.newTaggedValueError(v, ErrTypeMismatch, "mixed map cannot be narrowed to %s", expected.String())
 		}
 		for _, key := range v.objectKeys {
 			if err := d.validateValue(v.object[key], expected.args[0]); err != nil {
@@ -461,7 +498,7 @@ func (d *decoder) validateValue(v *positionedValue, expected *Type) error {
 					if v.forced {
 						continue
 					}
-					return d.newTaggedError(v.pos, ErrUnknownField, "field %q is not defined in struct %s", key, expected.name)
+					return d.newTaggedValueError(v, ErrUnknownField, "field %q is not defined in struct %s", key, expected.name)
 				}
 				if field.typ != nil {
 					if err := d.validateValue(v.object[key], field.typ); err != nil {
@@ -479,14 +516,14 @@ func (d *decoder) validateValue(v *positionedValue, expected *Type) error {
 		}
 		matched := false
 		for _, member := range expected.enum.members {
-			if equalPositionedValue(v, member.value) {
+			if equalValueNodes(v, member.value) {
 				matched = true
 				v.enumName, v.enumMember = expected.name, member.name
 				break
 			}
 		}
 		if !matched {
-			return d.newTaggedError(v.pos, ErrTypeMismatch, "value is not an explicit member of enum %s", expected.name)
+			return d.newTaggedValueError(v, ErrTypeMismatch, "value is not a declared member of enum %s", expected.name)
 		}
 	}
 	v.declaredType, v.typ = expected, expected
@@ -503,9 +540,15 @@ func (d *decoder) repositionValidationError(err error, pos token.Position) error
 	}
 	return &decodeError{
 		pos:      pos,
+		span:     decodeErr.span,
 		msg:      decodeErr.msg,
 		context:  d.extractErrorContext(pos),
-		sentinel: decodeErr.sentinel,
+		cause:    decodeErr.cause,
+		code:     decodeErr.code,
+		phase:    decodeErr.phase,
+		path:     decodeErr.path,
+		related:  append([]RelatedSpan(nil), decodeErr.related...),
+		severity: decodeErr.severity,
 	}
 }
 
@@ -517,10 +560,10 @@ func numericErrorPosition(pos token.Position) token.Position {
 	return pos
 }
 
-func (d *decoder) validateUnionValue(v *positionedValue, expected *Type) error {
+func (d *decoder) validateUnionValue(v *valueNode, expected *Type) error {
 	candidates := unionCandidates(expected)
 	if len(candidates) == 0 {
-		return d.newTaggedError(v.pos, ErrUnionNoMatch, "union %s has no branches", expected.String())
+		return d.newTaggedValueError(v, ErrUnionNoMatch, "union %s has no branches", expected.String())
 	}
 
 	var discriminator string
@@ -540,12 +583,12 @@ func (d *decoder) validateUnionValue(v *positionedValue, expected *Type) error {
 			discriminator = candidate.name
 			discriminatorPos = v.pos
 		} else {
-			return d.newTaggedError(v.pos, ErrInvalidDiscriminator, "discriminated object union requires \"$type\" as its first key")
+			return d.newTaggedValueError(v, ErrInvalidDiscriminator, "discriminated object union requires \"$type\" as its first key")
 		}
 	}
 
 	matches := make([]unionCandidate, 0, 1)
-	var matchedValue *positionedValue
+	var matchedValue *valueNode
 	var selectedFailure error
 	failures := make([]string, 0, len(candidates))
 	for _, candidate := range candidates {
@@ -555,11 +598,17 @@ func (d *decoder) validateUnionValue(v *positionedValue, expected *Type) error {
 		if stripped && candidate.name != discriminator {
 			continue
 		}
+		if err := d.budget.chargeUnion(v.pos); err != nil {
+			return d.valueTraversalError(v.pos, err)
+		}
 		candidateValue := copyValueTree(v)
 		if stripped {
 			removeUnionDiscriminator(candidateValue)
 		}
-		if err := d.validateValue(candidateValue, candidate.typ); err != nil {
+		d.unionWorkDepth++
+		err := d.validateValue(candidateValue, candidate.typ)
+		d.unionWorkDepth--
+		if err != nil {
 			if stripped || inherited != nil {
 				selectedFailure = err
 			}
@@ -578,19 +627,22 @@ func (d *decoder) validateUnionValue(v *positionedValue, expected *Type) error {
 
 	if (stripped || inherited != nil) && len(matches) == 0 {
 		if selectedFailure != nil {
-			return d.newTaggedError(v.pos, ErrDiscriminatorMismatch, "discriminator %q does not match its value: %s", discriminator, selectedFailure)
+			return d.newTaggedValueError(v, ErrDiscriminatorMismatch, "discriminator %q does not match its value: %s", discriminator, selectedFailure)
 		}
-		return d.newTaggedError(discriminatorPos, ErrUnknownDiscriminator, "unknown union discriminator branch %q in %s", discriminator, expected.String())
+		err := d.newTaggedValueError(v, ErrUnknownDiscriminator, "unknown union discriminator branch %q in %s", discriminator, expected.String())
+		err.pos = discriminatorPos
+		err.span = pointSpan(discriminatorPos)
+		return err
 	}
 	if len(matches) == 0 {
 		message := fmt.Sprintf("value does not match any branch of %s", expected.String())
 		if len(failures) != 0 {
 			message += ": " + strings.Join(failures, "; ")
 		}
-		return d.newTaggedError(v.pos, ErrUnionNoMatch, "%s", message)
+		return d.newTaggedValueError(v, ErrUnionNoMatch, "%s", message)
 	}
 	if len(matches) > 1 {
-		return d.newTaggedError(v.pos, ErrAmbiguousType, "value matches multiple branches of %s: %s", expected.String(), unionCandidateNames(matches))
+		return d.newTaggedValueError(v, ErrAmbiguousType, "value matches multiple branches of %s: %s", expected.String(), unionCandidateNames(matches))
 	}
 
 	*v = *matchedValue
@@ -606,7 +658,7 @@ func (d *decoder) validateUnionValue(v *positionedValue, expected *Type) error {
 	return nil
 }
 
-func hasUnionDiscriminatorKey(v *positionedValue) bool {
+func hasUnionDiscriminatorKey(v *valueNode) bool {
 	if v == nil || v.kind != valueObject {
 		return false
 	}
@@ -614,7 +666,7 @@ func hasUnionDiscriminatorKey(v *positionedValue) bool {
 	return ok
 }
 
-func inheritedUnionCandidate(v *positionedValue, candidates []unionCandidate) (unionCandidate, bool) {
+func inheritedUnionCandidate(v *valueNode, candidates []unionCandidate) (unionCandidate, bool) {
 	if v == nil {
 		return unionCandidate{}, false
 	}
@@ -636,12 +688,12 @@ func inheritedUnionCandidate(v *positionedValue, candidates []unionCandidate) (u
 	return match, matched == 1
 }
 
-func (d *decoder) readUnionDiscriminator(v *positionedValue) (string, token.Position, error) {
+func (d *decoder) readUnionDiscriminator(v *valueNode) (string, token.Position, error) {
 	if v == nil || v.kind != valueObject {
 		return "", token.Position{}, nil
 	}
 	if len(v.objectKeys) == 0 || v.objectKeys[0] != unionDiscriminatorKey {
-		return "", v.pos, d.newTaggedError(v.pos, ErrInvalidDiscriminator, "discriminated object union requires \"$type\" as its first key")
+		return "", v.pos, d.newTaggedValueError(v, ErrInvalidDiscriminator, "discriminated object union requires \"$type\" as its first key")
 	}
 	if v.keyQuoted == nil || !v.keyQuoted[unionDiscriminatorKey] {
 		return "", v.keyPos[unionDiscriminatorKey], d.newTaggedError(v.keyPos[unionDiscriminatorKey], ErrInvalidDiscriminator, "union discriminator must use a quoted \"$type\" key")
@@ -653,7 +705,7 @@ func (d *decoder) readUnionDiscriminator(v *positionedValue) (string, token.Posi
 	return value.stringVal, v.keyPos[unionDiscriminatorKey], nil
 }
 
-func removeUnionDiscriminator(v *positionedValue) {
+func removeUnionDiscriminator(v *valueNode) {
 	if v == nil || v.kind != valueObject {
 		return
 	}
@@ -686,7 +738,7 @@ func unionCandidateNames(candidates []unionCandidate) string {
 	return strings.Join(names, ", ")
 }
 
-func equalPositionedValue(a, b *positionedValue) bool {
+func equalValueNodes(a, b *valueNode) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
@@ -707,7 +759,7 @@ func equalPositionedValue(a, b *positionedValue) bool {
 			return false
 		}
 		for i := range a.array {
-			if !equalPositionedValue(a.array[i], b.array[i]) {
+			if !equalValueNodes(a.array[i], b.array[i]) {
 				return false
 			}
 		}
@@ -716,7 +768,7 @@ func equalPositionedValue(a, b *positionedValue) bool {
 			return false
 		}
 		for key, child := range a.object {
-			if !equalPositionedValue(child, b.object[key]) {
+			if !equalValueNodes(child, b.object[key]) {
 				return false
 			}
 		}
@@ -724,11 +776,11 @@ func equalPositionedValue(a, b *positionedValue) bool {
 	return true
 }
 
-func (d *decoder) typeMismatch(v *positionedValue, expected *Type) error {
-	return d.newTaggedError(v.pos, ErrTypeMismatch, "value of category %s is not assignable to %s", valueCategory(v), expected.String())
+func (d *decoder) typeMismatch(v *valueNode, expected *Type) error {
+	return d.newTaggedValueError(v, ErrTypeMismatch, "value of category %s cannot be assigned to %s", valueCategory(v), expected.String())
 }
 
-func valueCategory(v *positionedValue) ValueCategory {
+func valueCategory(v *valueNode) ValueCategory {
 	if v == nil {
 		return ""
 	}
@@ -749,7 +801,7 @@ func valueCategory(v *positionedValue) ValueCategory {
 	return ""
 }
 
-func numericSentinel(kind TypeKind) error {
+func numericCause(kind TypeKind) error {
 	if strings.HasPrefix(string(kind), "float") {
 		return ErrNumericRange
 	}

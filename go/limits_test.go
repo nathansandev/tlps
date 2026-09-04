@@ -17,7 +17,7 @@ func TestDecoderEnforcesInputLimitWhileReading(t *testing.T) {
 	}
 }
 
-func TestReferenceMaterializationHonorsNodeLimit(t *testing.T) {
+func TestReferenceConversionHonorsNodeLimit(t *testing.T) {
 	limits := DefaultLimits()
 	limits.MaxValueNodes = 3
 	doc, err := ParseWithLimits([]byte(`const base = { value: 1 }; const copy = base;`), limits)
@@ -25,8 +25,8 @@ func TestReferenceMaterializationHonorsNodeLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	var root map[string]any
-	if err := doc.Decode(&root); err == nil || !strings.Contains(err.Error(), "materialization") {
-		t.Fatalf("Decode error = %v, want bounded materialization error", err)
+	if err := doc.Decode(&root); err == nil || !strings.Contains(err.Error(), "conversion") {
+		t.Fatalf("Decode error = %v, want bounded conversion error", err)
 	}
 }
 
@@ -50,7 +50,7 @@ func TestTypedReferenceExpansionHonorsNodeLimit(t *testing.T) {
 		t.Fatalf("typed DecodeNamed error = %v, want traversal node limit", err)
 	}
 	if !strings.HasPrefix(err.Error(), "tlps:") {
-		t.Fatalf("typed DecodeNamed error = %v, want positioned error", err)
+		t.Fatalf("typed DecodeNamed error = %v, want source-located error", err)
 	}
 }
 

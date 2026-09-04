@@ -1,5 +1,5 @@
 document		{"version":"v0.3.0","root_kind":"object","constants":[],"default":null}
-schema	/types/Mode	{"kind":"enum","name":"Mode","backing":"string","identity":"enum:Mode","members":["a","b"]}
+schema	/types/Mode	{"kind":"enum","name":"Mode","underlying":"string","identity":"enum:Mode","members":["a","b"]}
 enum-member	/types/Mode/members/0	{"name":"a","value":{"category":"string","value":"a"}}
 enum-member	/types/Mode/members/1	{"name":"b","value":{"category":"string","value":"b"}}
 declaration	/declarations/0	{"index":0,"kind":"enum","name":"Mode","declared_type":"string","inferred_type":"Mode","dependencies":[]}

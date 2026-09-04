@@ -1,7 +1,7 @@
 document		{"version":"v0.3.0","root_kind":"object","constants":["label","choice","mode"],"default":null}
 schema	/types/Text	{"kind":"alias","name":"Text","underlying":"string","identity":"alias:Text"}
 schema	/types/Choice	{"kind":"union","name":"Choice","branches":["string","int8"],"identity":"union:Choice"}
-schema	/types/Mode	{"kind":"enum","name":"Mode","backing":"string","identity":"enum:Mode","members":["dev","prod"]}
+schema	/types/Mode	{"kind":"enum","name":"Mode","underlying":"string","identity":"enum:Mode","members":["dev","prod"]}
 enum-member	/types/Mode/members/0	{"name":"dev","value":{"category":"string","value":"dev"}}
 enum-member	/types/Mode/members/1	{"name":"prod","value":{"category":"string","value":"prod"}}
 declaration	/declarations/0	{"index":0,"kind":"type","name":"Text","declared_type":"string","inferred_type":"Text","dependencies":[]}
