@@ -1,0 +1,488 @@
+package resolver
+
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/nathansandev/tlps/go/ast"
+	"github.com/nathansandev/tlps/go/lexer"
+)
+
+type resolver struct {
+	source []byte
+	limits Limits
+	result *Result
+	declCount int
+
+	symbols map[string]string
+	symbolSpans map[string]lexer.Span
+	values  map[string]*Value
+	types   map[string]*TypeRecord
+
+	valueCount int
+	depth      int
+	validation int
+	unionWork  int
+	refWork    int
+	typeNodes  int
+	typeDepth  int
+	totalStructFields int
+	totalEnumMembers  int
+	totalUnionBranches int
+	totalArrayEntries int
+	totalMapEntries   int
+
+	current *Declaration
+	nextDeclarationSpan lexer.Span
+}
+
+// Resolve resolves one unresolved AST document. A successful result contains
+// only resolver-owned DTOs. When resolution fails, the result still carries
+// all diagnostics collected before the first fatal semantic boundary.
+func Resolve(doc *ast.Document, limits Limits) (*Result, error) {
+	if doc == nil {
+		return nil, fmt.Errorf("resolver: nil AST document")
+	}
+	r := &resolver{
+		source:  doc.Source,
+		limits:  normalizeLimits(limits),
+		result:  &Result{Values: make(map[string]*Value), Types: make(map[string]*TypeRecord)},
+		declCount: len(doc.Declarations),
+		symbols: make(map[string]string),
+		symbolSpans: make(map[string]lexer.Span),
+		values:  make(map[string]*Value),
+		types:   make(map[string]*TypeRecord),
+	}
+	for name, typ := range builtinTypes() {
+		r.types[name] = typ
+		r.result.Types[name] = typ
+	}
+	if doc.HasErrors {
+		for _, d := range doc.Diagnostics {
+			r.add(DiagMalformed, PhaseSyntax, d.Span, "", d.Message)
+		}
+		if len(doc.Diagnostics) == 0 {
+			r.add(DiagMalformed, PhaseSyntax, lexer.Span{}, "", "AST contains malformed syntax")
+		}
+		return r.result, r.err()
+	}
+	for i, decl := range doc.Declarations {
+		if decl == nil {
+			r.add(DiagMalformed, PhaseSyntax, lexer.Span{}, "", "nil declaration")
+			continue
+		}
+		if len(r.result.Declarations) >= r.limits.MaxDeclarations {
+			r.add(DiagLimit, PhaseBudget, decl.Span, "", "declaration limit exceeded")
+			break
+		}
+		r.nextDeclarationSpan = lexer.Span{}
+		if i+1 < len(doc.Declarations) && doc.Declarations[i+1] != nil {
+			r.nextDeclarationSpan = doc.Declarations[i+1].Span
+		}
+		if err := r.declaration(i, decl); err != nil {
+			return r.result, err
+		}
+	}
+	if len(r.result.Diagnostics) != 0 {
+		return r.result, r.err()
+	}
+	return r.result, nil
+}
+
+func builtinTypes() map[string]*TypeRecord {
+	names := []TypeKind{TypeAny, TypeNull, TypeBool, TypeString, TypeNumber,
+		TypeInt8, TypeInt16, TypeInt32, TypeInt64, TypeUint8, TypeUint16,
+		TypeUint32, TypeUint64, TypeFloat32, TypeFloat64}
+	result := make(map[string]*TypeRecord, len(names))
+	for _, kind := range names {
+		result[string(kind)] = &TypeRecord{Kind: kind, Identity: string(kind)}
+	}
+	return result
+}
+
+func (r *resolver) err() error {
+	copyDiags := append([]Diagnostic(nil), r.result.Diagnostics...)
+	return &DiagnosticsError{Diagnostics: copyDiags}
+}
+
+func (r *resolver) add(kind DiagnosticKind, phase Phase, span lexer.Span, path, format string, args ...any) {
+	if len(r.result.Diagnostics) >= r.limits.MaxDiagnostics {
+		return
+	}
+	d := Diagnostic{Kind: kind, Phase: phase, Severity: SeverityError,
+		Message: fmt.Sprintf(format, args...), Span: span, Pos: r.position(span.Start), Path: path}
+	r.result.Diagnostics = append(r.result.Diagnostics, d)
+}
+
+func (r *resolver) addRelated(d *Diagnostic, span lexer.Span, label string) {
+	if d == nil || len(d.Related) >= r.limits.MaxRelatedSpans {
+		return
+	}
+	d.Related = append(d.Related, RelatedSpan{Span: span, Pos: r.position(span.Start), Label: label})
+}
+
+func (r *resolver) newDiagnostic(kind DiagnosticKind, phase Phase, span lexer.Span, path, format string, args ...any) *Diagnostic {
+	d := Diagnostic{Kind: kind, Phase: phase, Severity: SeverityError,
+		Message: fmt.Sprintf(format, args...), Span: span, Pos: r.position(span.Start), Path: path}
+	if len(r.result.Diagnostics) < r.limits.MaxDiagnostics {
+		r.result.Diagnostics = append(r.result.Diagnostics, d)
+		return &r.result.Diagnostics[len(r.result.Diagnostics)-1]
+	}
+	return nil
+}
+
+func (r *resolver) problem(kind DiagnosticKind, phase Phase, span lexer.Span, path, format string, args ...any) error {
+	r.add(kind, phase, span, path, format, args...)
+	return r.err()
+}
+
+func (r *resolver) position(offset int) lexer.Position {
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > len(r.source) {
+		offset = len(r.source)
+	}
+	pos := lexer.Position{Line: 1, Column: 1, Offset: offset}
+	for i := 0; i < offset; {
+		if r.source[i] == '\n' {
+			pos.Line++
+			pos.Column = 1
+			i++
+			continue
+		}
+		if r.source[i] >= 0x80 {
+			_, size := utf8.DecodeRune(r.source[i:])
+			if size > 1 && i+size <= offset {
+				i += size
+				pos.Column++
+				continue
+			}
+		}
+		i++
+		pos.Column++
+	}
+	return pos
+}
+
+func (r *resolver) declaration(index int, d *ast.Declaration) error {
+	if d.Err != "" {
+		return r.problem(DiagMalformed, PhaseSyntax, d.Span, "", d.Err)
+	}
+	if d.Name != "" && len([]byte(d.Name)) > r.limits.MaxIdentifierBytes {
+		return r.problem(DiagLimit, PhaseBudget, d.NameSpan, "", "identifier length exceeds configured limit")
+	}
+	record := &Declaration{Index: index, Name: d.Name, Span: d.Span, NameSpan: d.NameSpan}
+	r.result.Declarations = append(r.result.Declarations, record)
+	r.current = record
+	switch d.Kind {
+	case ast.DeclType:
+		record.Kind = "type"
+		if err := r.reserve(d.Name, "type", d.NameSpan); err != nil { return err }
+		typ, err := r.resolveTypeExpr(d.Alias, "")
+		if err != nil { return err }
+		declared := typ
+		if typ.Kind == TypeUnion && typ.Name == "" {
+			branches := flattenBranches(typ)
+			if len(branches) > r.limits.MaxUnionBranches { return r.problem(DiagLimit, PhaseBudget, d.Span, "", "union branch limit exceeded") }
+			typ = &TypeRecord{Kind: TypeUnion, Name: d.Name, Identity: "union:" + d.Name, Branches: branches}
+			if err := r.validateUnionShape(typ, d.Span); err != nil { return err }
+		} else {
+			typ = &TypeRecord{Kind: TypeAlias, Name: d.Name, Identity: "alias:" + d.Name, Underlying: typ, Alias: typ}
+		}
+		r.types[d.Name], r.result.Types[d.Name] = typ, typ
+		record.Alias, record.DeclaredType, record.InferredType = typ, declared, typ
+		record.Dependencies = typeDependencies(declared)
+	case ast.DeclStruct:
+		record.Kind = "struct"
+		if err := r.reserve(d.Name, "struct", d.NameSpan); err != nil { return err }
+		structDef := &StructRecord{Name: d.Name, Span: d.Span}
+		typ := &TypeRecord{Kind: TypeStruct, Name: d.Name, Identity: "struct:" + d.Name, Struct: structDef}
+		r.types[d.Name], r.result.Types[d.Name] = typ, typ
+		record.Struct, record.InferredType = structDef, typ
+		for _, field := range d.Fields {
+			if err := r.structField(typ, structDef, field); err != nil { return err }
+			for _, dependency := range typeDependencies(structDef.Fields[len(structDef.Fields)-1].Type) { record.Dependencies = appendUnique(record.Dependencies, dependency) }
+		}
+	case ast.DeclEnum:
+		record.Kind = "enum"
+		if err := r.reserve(d.Name, "enum", d.NameSpan); err != nil { return err }
+		underlying, err := r.resolveTypeExpr(d.EnumBase, "")
+		if err != nil { return err }
+		if !isEnumUnderlying(underlying) { return r.problem(DiagInvalidEnum, PhaseValidation, d.NameSpan, "", "invalid enum underlying type %s", typeString(underlying)) }
+		enumDef := &EnumRecord{Name: d.Name, Span: d.Span, Underlying: underlying}
+		typ := &TypeRecord{Kind: TypeEnum, Name: d.Name, Identity: "enum:" + d.Name, Underlying: underlying, Enum: enumDef}
+		r.types[d.Name], r.result.Types[d.Name] = typ, typ
+		record.Enum, record.DeclaredType, record.InferredType = enumDef, underlying, typ
+		if len(d.EnumMembers) > r.limits.MaxEnumMembers { return r.problem(DiagLimit, PhaseBudget, d.Span, "", "enum member limit exceeded") }
+		r.totalEnumMembers += len(d.EnumMembers)
+		if r.totalEnumMembers > r.limits.MaxTotalEnumMembers { return r.problem(DiagLimit, PhaseBudget, d.Span, "", "total enum member limit exceeded") }
+		for _, member := range d.EnumMembers {
+			if err := r.enumMember(typ, enumDef, member); err != nil { return err }
+		}
+	case ast.DeclConst:
+		record.Kind = "const"
+		if err := r.reserve(d.Name, "const", d.NameSpan); err != nil { return err }
+		var declared *TypeRecord
+		var err error
+		if d.HasExplicitType { declared, err = r.resolveTypeExpr(d.Type, "") }
+		if err != nil { return err }
+		if declared != nil && effectiveOptional(declared) { return r.problem(DiagInvalidOptional, PhaseValidation, d.NameSpan, "", "optional type is only valid for struct fields") }
+		if declared != nil && invalidOptionalNested(declared) { return r.problem(DiagInvalidOptional, PhaseValidation, d.NameSpan, "", "optional may only be the outermost type of a struct field") }
+		record.DeclaredType = declared
+		value, err := r.resolveValue(d.Value, declared, "/values/"+pathSegment(d.Name))
+		if err != nil { return err }
+		record.Value, record.InferredType = value, value.Type
+		if declared != nil { record.InferredType = value.Type }
+		if value != nil && value.Reference != "" { record.ReferencePos = value.Pos }
+		r.values[d.Name], r.result.Values[d.Name] = value, value
+		r.result.Names = append(r.result.Names, d.Name)
+	case ast.DeclDefault:
+		record.Kind = "default"
+		record.Dependencies = []string{d.Name}
+		if index != r.declCount-1 {
+			span := d.Span
+			if !r.nextDeclarationSpan.Empty() {
+				span = r.nextDeclarationSpan
+			}
+			return r.problem(DiagInvalidDefault, PhaseResolution, span, "", "default declaration must be final")
+		}
+		if _, ok := r.values[d.Name]; !ok { return r.problem(DiagInvalidDefault, PhaseResolution, d.NameSpan, "", "default target %q must refer to an earlier const", d.Name) }
+		r.result.DefaultName, r.result.Default = d.Name, cloneValue(r.values[d.Name])
+	case ast.DeclError:
+		return r.problem(DiagMalformed, PhaseSyntax, d.Span, "", "malformed declaration")
+	default:
+		return r.problem(DiagMalformed, PhaseSyntax, d.Span, "", "unknown declaration kind")
+	}
+	return nil
+}
+
+func (r *resolver) reserve(name, kind string, span lexer.Span) error {
+	if isReservedName(name) {
+		if kind == "type" {
+			return r.problem(DiagUnknownType, PhaseResolution, span, "", "type declaration cannot use a built-in type name %q", name)
+		}
+		return r.problem(DiagNameConflict, PhaseResolution, span, "", "%s name %q conflicts with a built-in type", kind, name)
+	}
+	if old, ok := r.symbols[name]; ok {
+		if old == "struct" && kind == "const" {
+			d := r.newDiagnostic(DiagNameConflict, PhaseResolution, span, "", "const name '%s' conflicts with existing struct definition", name)
+			r.addRelated(d, r.symbolSpans[name], "first declaration")
+			return r.err()
+		}
+		if old == "const" && kind == "struct" {
+			d := r.newDiagnostic(DiagNameConflict, PhaseResolution, span, "", "struct name '%s' conflicts with existing const", name)
+			r.addRelated(d, r.symbolSpans[name], "first declaration")
+			return r.err()
+		}
+		d := r.newDiagnostic(DiagDuplicateDeclaration, PhaseResolution, span, "", "duplicate %s declaration %q, already declared as %s", kind, name, old)
+		r.addRelated(d, r.symbolSpans[name], "first declaration")
+		return r.err()
+	}
+	r.symbols[name] = kind
+	r.symbolSpans[name] = span
+	return nil
+}
+
+func isReservedName(name string) bool {
+	if _, ok := builtinTypes()[name]; ok { return true }
+	switch name { case "array", "map", "tuple", "optional": return true }
+	return false
+}
+
+func (r *resolver) structField(structType *TypeRecord, def *StructRecord, f *ast.StructField) error {
+	if f == nil { return r.problem(DiagMalformed, PhaseSyntax, def.Span, "", "nil struct field") }
+	if f.Err != "" { return r.problem(DiagMalformed, PhaseSyntax, f.Span, "", f.Err) }
+	if len([]byte(f.Name)) > r.limits.MaxIdentifierBytes { return r.problem(DiagLimit, PhaseBudget, f.NameSpan, "", "struct field name length exceeds configured limit") }
+	for _, prior := range def.Fields { if prior.Name == f.Name { return r.problem(DiagDuplicateField, PhaseResolution, f.NameSpan, "", "duplicate field %q in struct %s", f.Name, def.Name) } }
+	if len(def.Fields) >= r.limits.MaxStructFields { return r.problem(DiagLimit, PhaseBudget, f.Span, "", "struct field limit exceeded") }
+	r.totalStructFields++
+	if r.totalStructFields > r.limits.MaxTotalStructFields { return r.problem(DiagLimit, PhaseBudget, f.Span, "", "total struct field limit exceeded") }
+	var typ *TypeRecord
+	var err error
+	if f.HasExplicitType { typ, err = r.resolveTypeExpr(f.Type, def.Name); if err != nil { return err } }
+	if typ != nil && invalidOptionalNested(typ) { return r.problem(DiagInvalidOptional, PhaseValidation, f.NameSpan, "", "optional may only be the outermost type of a struct field") }
+	if f.Default != nil && typ != nil && effectiveOptional(typ) { return r.problem(DiagInvalidOptional, PhaseValidation, f.NameSpan, "", "optional field %q cannot have a default", f.Name) }
+	var value *Value
+	if f.Default != nil {
+		value, err = r.resolveValue(f.Default, typ, "/types/"+pathSegment(def.Name)+"/fields/"+pathSegment(f.Name)); if err != nil { return err }
+		if typ == nil { typ = value.Type }
+	} else if typ == nil {
+		return r.problem(DiagTypeMismatch, PhaseValidation, f.NameSpan, "", "struct field %q must have a type or default", f.Name)
+	}
+	if typ != nil && unguardedSelfReference(typ, def.Name) { return r.problem(DiagUnguardedRecursion, PhaseValidation, f.NameSpan, "", "unguarded self-reference to struct %s in field %q", def.Name, f.Name) }
+	if typ != nil && containsStructType(typ, def.Name) { typ.Recursive, typ.GuardedRecursion = true, true }
+	field := &FieldRecord{Name: f.Name, Span: f.Span, NameSpan: f.NameSpan, Type: typ, Default: value, Required: value == nil && !effectiveOptional(typ), Optional: effectiveOptional(typ), HasDefault: value != nil, ExplicitType: f.HasExplicitType}
+	def.Fields = append(def.Fields, field)
+	return nil
+}
+
+func (r *resolver) enumMember(typ *TypeRecord, def *EnumRecord, m *ast.EnumMember) error {
+	if m == nil || m.Value == nil { return r.problem(DiagMalformed, PhaseSyntax, def.Span, "", "enum member has no value") }
+	if len([]byte(m.Name)) > r.limits.MaxIdentifierBytes { return r.problem(DiagLimit, PhaseBudget, m.NameSpan, "", "enum member name length exceeds configured limit") }
+	for _, old := range def.Members {
+		if old.Name == m.Name { return r.problem(DiagInvalidEnum, PhaseValidation, m.NameSpan, "", "duplicate enum member %q", m.Name) }
+	}
+	value, err := r.resolveValue(m.Value, def.Underlying, "/types/"+pathSegment(def.Name)+"/members/"+pathSegment(m.Name)); if err != nil { return err }
+	for _, old := range def.Members { if equalValues(old.Value, value) { return r.problem(DiagInvalidEnum, PhaseValidation, m.NameSpan, "", "duplicate enum value in %s", def.Name) } }
+	def.Members = append(def.Members, &EnumMemberRecord{Name: m.Name, Span: m.Span, NameSpan: m.NameSpan, Value: value})
+	_ = typ
+	return nil
+}
+
+func (r *resolver) resolveTypeExpr(expr *ast.TypeExpr, self string) (*TypeRecord, error) {
+	if expr == nil { return nil, r.problem(DiagUnknownType, PhaseResolution, lexer.Span{}, "", "missing type expression") }
+	if expr.Err != "" || expr.Kind == ast.TypeError { return nil, r.problem(DiagMalformed, PhaseSyntax, expr.Span, "", firstNonEmpty(expr.Err, "malformed type expression")) }
+	r.typeNodes++
+	if r.typeNodes > r.limits.MaxTypeNodes { return nil, r.problem(DiagLimit, PhaseBudget, expr.Span, "", "type node limit exceeded") }
+	r.typeDepth++
+	if r.typeDepth > r.limits.MaxTypeDepth { r.typeDepth--; return nil, r.problem(DiagLimit, PhaseBudget, expr.Span, "", "maximum type expression depth exceeded") }
+	defer func() { r.typeDepth-- }()
+	if expr.Kind == ast.TypeUnion {
+		branches := make([]*TypeRecord, 0, len(expr.Branches))
+		for _, branch := range expr.Branches { typ, err := r.resolveTypeExpr(branch, self); if err != nil { return nil, err }; branches = append(branches, flattenBranches(typ)...)}
+		if len(branches) < 2 { return branches[0], nil }
+		if len(branches) > r.limits.MaxUnionBranches { return nil, r.problem(DiagLimit, PhaseBudget, expr.Span, "", "union branch limit exceeded") }
+		r.totalUnionBranches += len(branches)
+		if r.totalUnionBranches > r.limits.MaxTotalUnionBranches { return nil, r.problem(DiagLimit, PhaseBudget, expr.Span, "", "total union branch limit exceeded") }
+		seen := map[string]bool{}
+		for _, branch := range branches { if seen[branch.Identity] { return nil, r.problem(DiagDuplicateBranch, PhaseValidation, branchSpan(expr), "", "duplicate union branch %s", typeString(branch)) }; seen[branch.Identity] = true }
+		typ := &TypeRecord{Kind: TypeUnion, Identity: "union:["+joinTypeIdentities(branches)+"]", Branches: branches}
+		if err := r.validateUnionShape(typ, expr.Span); err != nil { return nil, err }
+		return typ, nil
+	}
+	if expr.Kind == ast.TypeConstructor {
+		if expr.Name != "array" && expr.Name != "map" && expr.Name != "tuple" && expr.Name != "optional" { return nil, r.problem(DiagUnknownType, PhaseResolution, expr.NameSpan, "", "type constructor %q is not portable", expr.Name) }
+		if len(expr.Args) == 0 || (expr.Name != "tuple" && len(expr.Args) != 1) || (expr.Name == "tuple" && len(expr.Args) < 1) {
+			if expr.Name == "tuple" {
+				return nil, r.problem(DiagTypeArity, PhaseResolution, expr.Span, "", "tuple requires at least one type argument")
+			}
+			if len(expr.Args) == 0 {
+				return nil, r.problem(DiagTypeArity, PhaseResolution, expr.Span, "", "%s requires exactly one type argument", expr.Name)
+			}
+			return nil, r.problem(DiagTypeArity, PhaseResolution, expr.Span, "", "%s accepts exactly one type argument", expr.Name)
+		}
+		args := make([]*TypeRecord, len(expr.Args))
+		for i, arg := range expr.Args { var err error; args[i], err = r.resolveTypeExpr(arg, self); if err != nil { return nil, err } }
+		if expr.Name == "optional" && effectiveOptional(args[0]) { return nil, r.problem(DiagInvalidOptional, PhaseValidation, expr.Span, "", "optional cannot contain optional") }
+		return compositeType(TypeKind(expr.Name), args), nil
+	}
+	name := expr.Name
+	if name == "" { return nil, r.problem(DiagUnknownType, PhaseResolution, expr.Span, "", "missing type name") }
+	if typ := r.types[name]; typ != nil { return typ, nil }
+	_ = self
+	return nil, r.problem(DiagUnknownType, PhaseResolution, expr.NameSpan, "", "unknown type %q", name)
+}
+
+func compositeType(kind TypeKind, args []*TypeRecord) *TypeRecord {
+	parts := make([]string, len(args)); for i, arg := range args { parts[i] = arg.Identity }
+	return &TypeRecord{Kind: kind, Args: append([]*TypeRecord(nil), args...), Identity: string(kind)+"<"+strings.Join(parts, ",")+">"}
+}
+
+func flattenBranches(typ *TypeRecord) []*TypeRecord {
+	if typ == nil { return nil }
+	if typ.Kind != TypeUnion || typ.Name != "" { return []*TypeRecord{typ} }
+	var result []*TypeRecord
+	for _, branch := range typ.Branches { result = append(result, flattenBranches(branch)...)}
+	return result
+}
+
+func joinTypeIdentities(types []*TypeRecord) string { parts := make([]string, len(types)); for i, typ := range types { parts[i] = typ.Identity }; return fmt.Sprint(parts) }
+func typeString(typ *TypeRecord) string { if typ == nil { return "" }; if typ.Name != "" { return typ.Name }; return typ.Identity }
+func branchSpan(expr *ast.TypeExpr) lexer.Span { if expr == nil { return lexer.Span{} }; return expr.Span }
+func firstNonEmpty(a, b string) string { if a != "" { return a }; return b }
+
+func (r *resolver) validateUnionShape(typ *TypeRecord, span lexer.Span) error {
+	if typ == nil { return nil }
+	if typ.Kind == TypeUnion {
+		leaves := objectLeaves(typ.Branches)
+		for i := 0; i < len(leaves); i++ { for j := i + 1; j < len(leaves); j++ { if objectOverlap(leaves[i], leaves[j]) { typ.RequiresDiscriminator = true } } }
+		if typ.RequiresDiscriminator { for _, leaf := range leaves { if leaf.Name == "" { return r.problem(DiagInvalidDiscriminator, PhaseValidation, span, "", "object union %s requires stable named branches", typeString(typ)) } } }
+	}
+	for _, arg := range typ.Args { if err := r.validateUnionShape(arg, span); err != nil { return err } }
+	for _, branch := range typ.Branches { if err := r.validateUnionShape(branch, span); err != nil { return err } }
+	return nil
+}
+
+func objectLeaves(types []*TypeRecord) []*TypeRecord {
+	var result []*TypeRecord
+	var visit func(*TypeRecord)
+	visit = func(typ *TypeRecord) {
+		if typ == nil { return }
+		if typ.Kind == TypeAlias {
+			if typ.Underlying != nil && typ.Underlying.Kind == TypeUnion { visit(typ.Underlying); return }
+			if acceptsObject(typ) { result = append(result, typ) }
+			return
+		}
+		if typ.Kind == TypeUnion { for _, branch := range typ.Branches { visit(branch) }; return }
+		if typ.Kind == TypeMap || typ.Kind == TypeStruct { result = append(result, typ) }
+	}
+	for _, typ := range types { visit(typ) }
+	return result
+}
+
+func acceptsObject(typ *TypeRecord) bool {
+	for typ != nil && typ.Kind == TypeAlias { typ = typ.Underlying }
+	if typ == nil { return false }
+	return typ.Kind == TypeMap || typ.Kind == TypeStruct || (typ.Kind == TypeUnion && len(objectLeaves(typ.Branches)) != 0)
+}
+
+func objectOverlap(a, b *TypeRecord) bool {
+	a = unwrapAlias(a)
+	b = unwrapAlias(b)
+	if a == nil || b == nil { return false }
+	return (a.Kind == TypeMap && b.Kind == TypeMap) || (a.Kind == TypeStruct && b.Kind == TypeStruct && a.Name == b.Name)
+}
+
+func typeDependencies(typ *TypeRecord) []string {
+	seen := map[string]bool{}; var out []string
+	var visit func(*TypeRecord)
+	visit = func(t *TypeRecord) { if t == nil { return }; if t.Name != "" && !seen[t.Name] { seen[t.Name] = true; out = append(out, t.Name) }; for _, a := range t.Args { visit(a) }; for _, b := range t.Branches { visit(b) }; visit(t.Underlying) }
+	visit(typ); return out
+}
+
+func isEnumUnderlying(typ *TypeRecord) bool {
+	for typ != nil && typ.Kind == TypeAlias { typ = typ.Underlying }
+	if typ == nil { return false }
+	switch typ.Kind { case TypeString, TypeInt8, TypeInt16, TypeInt32, TypeInt64, TypeUint8, TypeUint16, TypeUint32, TypeUint64: return true }
+	return false
+}
+
+func effectiveOptional(typ *TypeRecord) bool { for typ != nil && typ.Kind == TypeAlias { typ = typ.Underlying }; return typ != nil && typ.Kind == TypeOptional }
+
+func invalidOptionalNested(typ *TypeRecord) bool {
+	if typ == nil { return false }
+	if typ.Kind == TypeAlias { return invalidOptionalNested(typ.Underlying) }
+	if typ.Kind == TypeOptional { return effectiveOptional(typ.Args[0]) || invalidOptionalNested(typ.Args[0]) }
+	if typ.Kind == TypeUnion { for _, b := range typ.Branches { if effectiveOptional(b) || invalidOptionalNested(b) { return true } } }
+	for _, arg := range typ.Args { if effectiveOptional(arg) || invalidOptionalNested(arg) { return true } }
+	return false
+}
+
+func unguardedSelfReference(typ *TypeRecord, self string) bool {
+	var visit func(*TypeRecord, bool) bool
+	visit = func(t *TypeRecord, guarded bool) bool {
+		if t == nil { return false }
+		if t.Kind == TypeAlias { return visit(t.Underlying, guarded) }
+		if t.Kind == TypeStruct && t.Name == self { return !guarded }
+		switch t.Kind {
+		case TypeOptional, TypeArray, TypeMap: for _, a := range t.Args { if visit(a, true) { return true } }; return false
+		case TypeUnion:
+			hasNull := false; for _, b := range t.Branches { if b.Kind == TypeNull { hasNull = true } }
+			for _, b := range t.Branches { if visit(b, guarded || hasNull) { return true } }; return false
+		}
+		for _, a := range t.Args { if visit(a, guarded) { return true } }
+		return false
+	}
+	return visit(typ, false)
+}
+
+func containsStructType(typ *TypeRecord, name string) bool {
+	if typ == nil { return false }
+	if typ.Kind == TypeAlias { return containsStructType(typ.Underlying, name) }
+	if typ.Kind == TypeStruct && typ.Name == name { return true }
+	for _, arg := range typ.Args { if containsStructType(arg, name) { return true } }
+	for _, branch := range typ.Branches { if containsStructType(branch, name) { return true } }
+	return false
+}

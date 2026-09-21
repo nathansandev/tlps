@@ -6,7 +6,10 @@ import (
 	"testing"
 )
 
-func TestSharedSpecificationFixtures(t *testing.T) {
+// The runner is the authoritative layered-path contract test. It compares the
+// public ParseWithLimits result with the checked-in values, error, output, and
+// limits companions for every valid, invalid, canonical, and limits fixture.
+func TestLayeredPipelineSharedSpecificationFixtures(t *testing.T) {
 	_, sourceFile, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("runtime.Caller failed")

@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/nathansandev/tlps/go/lexer"
-	"github.com/nathansandev/tlps/go/token"
 )
 
 func FuzzLexer(f *testing.F) {
@@ -16,9 +15,9 @@ func FuzzLexer(f *testing.F) {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, input string) {
-		l := lexer.New(input)
+		scanner := lexer.NewScannerString(input)
 		for i := 0; i < 10000; i++ {
-			if l.NextToken().Type == token.EOF {
+			if scanner.Next().Kind == lexer.KindEOF {
 				return
 			}
 		}

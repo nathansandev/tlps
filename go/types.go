@@ -243,21 +243,6 @@ func compositeType(kind TypeKind, args ...*Type) *Type {
 	return &Type{kind: kind, args: append([]*Type(nil), args...), identity: string(kind) + "<" + strings.Join(parts, ",") + ">"}
 }
 
-func unionType(branches []*Type, name string) *Type {
-	copyBranches := append([]*Type(nil), branches...)
-	identity := unionIdentity(copyBranches)
-	if name != "" {
-		identity = "union:" + name
-	}
-	return &Type{
-		kind:                  TypeUnion,
-		name:                  name,
-		branches:              copyBranches,
-		requiresDiscriminator: unionRequiresDiscriminator(copyBranches),
-		identity:              identity,
-	}
-}
-
 func namedType(kind TypeKind, name string, underlying *Type) *Type {
 	return &Type{kind: kind, name: name, underlying: underlying, identity: string(kind) + ":" + name}
 }

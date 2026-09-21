@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nathansandev/tlps/go/token"
+	"github.com/nathansandev/tlps/go/lexer"
 )
 
 // DiagnosticSeverity identifies the severity of a diagnostic record.
@@ -171,7 +171,7 @@ func DiagnosticOf(err error) (Diagnostic, bool) {
 // DiagnosticError is the positional error implementation used by parsing and
 // typed conversion. Its structured record is available through Diagnostic.
 type DiagnosticError struct {
-	pos      tokenPosition
+	pos      lexer.Position
 	span     SourceSpan
 	msg      string
 	context  string
@@ -182,10 +182,6 @@ type DiagnosticError struct {
 	related  []RelatedSpan
 	severity DiagnosticSeverity
 }
-
-// tokenPosition is an internal alias that keeps errors.go independent of the
-// lexer package while retaining token.Position in the public SourceSpan.
-type tokenPosition = token.Position
 
 // Diagnostic is the structured representation of this error.
 func (e *DiagnosticError) Diagnostic() Diagnostic {
@@ -287,6 +283,10 @@ func inferDiagnosticMetadata(cause error, message string) (DiagnosticCode, Diagn
 			return CodeUnknownType, PhaseResolution
 		case errors.Is(cause, ErrUnknownStruct):
 			return CodeUnknownStruct, PhaseResolution
+		case errors.Is(cause, ErrUnknownField):
+			return CodeInvalidObjectKey, PhaseValidation
+		case errors.Is(cause, ErrTypeDepth):
+			return CodeLimit, PhaseResolution
 		case errors.Is(cause, ErrEmptyInference):
 			return CodeEmptyInference, PhaseInference
 		case errors.Is(cause, ErrTypeArity):
@@ -353,6 +353,12 @@ func inferDiagnosticMetadata(cause error, message string) (DiagnosticCode, Diagn
 		return CodeUnionLimit, PhaseValidation
 	case strings.Contains(lower, "reference work"):
 		return CodeReferenceLimit, PhaseResolution
+	case strings.Contains(lower, "got illegal (\"+\")"), strings.Contains(lower, "got illegal (\".\")"):
+		return CodeInvalidNumber, PhaseLexical
+	case strings.Contains(lower, "expected literal value"):
+		return CodeInvalidValue, PhaseSyntax
+	case strings.Contains(lower, "expected map key"):
+		return CodeInvalidObjectKey, PhaseSyntax
 	case strings.Contains(lower, "limit exceeded") || strings.Contains(lower, "exceeds configured limit") || strings.Contains(lower, "maximum value"):
 		return CodeLimit, phaseForLimitMessage(lower)
 	case strings.Contains(lower, "cannot marshal cyclic") || strings.Contains(lower, "cyclic"):
@@ -432,8 +438,8 @@ var (
 	ErrUnknownField = errors.New("field not defined in struct")
 
 	// ErrUnknownStruct: an instantiation references a struct that has
-	// not been defined (or is defined later in the file; the decoder is
-	// single-pass).
+	// not been defined (or is defined later in the file; references are
+	// backward-only).
 	ErrUnknownStruct = errors.New("unknown struct type")
 
 	// ErrStructConstConflict: a struct shares its name with a const

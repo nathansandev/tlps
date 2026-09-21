@@ -5,7 +5,6 @@ import (
 
 	tlps "github.com/nathansandev/tlps/go"
 	"github.com/nathansandev/tlps/go/lexer"
-	"github.com/nathansandev/tlps/go/token"
 )
 
 func TestSharedCorpusSmoke(t *testing.T) {
@@ -18,9 +17,9 @@ func TestSharedCorpusSmoke(t *testing.T) {
 			name: "lexer",
 			dir:  lexerCorpusDir,
 			check: func(input string) {
-				l := lexer.New(input)
+				scanner := lexer.NewScannerString(input)
 				for i := 0; i < 10000; i++ {
-					if l.NextToken().Type == token.EOF {
+					if scanner.Next().Kind == lexer.KindEOF {
 						return
 					}
 				}

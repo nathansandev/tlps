@@ -92,7 +92,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/nathansandev/tlps/go/lexer"
-	"github.com/nathansandev/tlps/go/token"
 )
 
 type outputBuffer struct {
@@ -318,10 +317,10 @@ func (d *Document) marshalDocumentWithLimits(limits Limits) ([]byte, error) {
 				buf.WriteString(declaration.declaredType.String())
 			}
 			buf.WriteString(" = ")
-			if declaration.refPos != (token.Position{}) && len(declaration.dependencies) == 1 {
+			if declaration.refPos != (lexer.Position{}) && len(declaration.dependencies) == 1 {
 				buf.WriteString(declaration.dependencies[0])
 			} else {
-				if err := writeValueNodeAt(buf, declaration.value, 0); err != nil {
+				if err := writeValueRecordAt(buf, declaration.value, 0); err != nil {
 					return nil, err
 				}
 			}
@@ -361,7 +360,7 @@ func (d *Document) marshalDocumentWithLimits(limits Limits) ([]byte, error) {
 	return append([]byte(nil), buf.Bytes()...), nil
 }
 
-func checkCanonicalValue(value *valueNode, budget *traversalBudget) error {
+func checkCanonicalValue(value *valueRecord, budget *traversalBudget) error {
 	if value == nil {
 		return nil
 	}
@@ -398,7 +397,7 @@ func writeStructDeclaration(buf *outputBuffer, def *structDefinition) error {
 		}
 		if field.defaultValue != nil {
 			buf.WriteString(" = ")
-			if err := writeValueNodeAt(buf, field.defaultValue, 1); err != nil {
+			if err := writeValueRecordAt(buf, field.defaultValue, 1); err != nil {
 				return err
 			}
 		}
@@ -414,7 +413,7 @@ func writeEnumDeclaration(buf *outputBuffer, def *enumDefinition) error {
 		buf.WriteString("    ")
 		buf.WriteString(member.name)
 		buf.WriteString(" = ")
-		if err := writeValueNodeAt(buf, member.value, 1); err != nil {
+		if err := writeValueRecordAt(buf, member.value, 1); err != nil {
 			return err
 		}
 		buf.WriteString(";\n")
@@ -423,9 +422,9 @@ func writeEnumDeclaration(buf *outputBuffer, def *enumDefinition) error {
 	return nil
 }
 
-// writeValueNodeAt writes a parsed value using its canonical TLPS
+// writeValueRecordAt writes a parsed value using its canonical TLPS
 // representation. Source-position metadata is used only for limit errors.
-func writeValueNodeAt(buf *outputBuffer, value *valueNode, level int) error {
+func writeValueRecordAt(buf *outputBuffer, value *valueRecord, level int) error {
 	if value == nil {
 		buf.WriteString("null")
 		return nil
@@ -455,7 +454,7 @@ func writeValueNodeAt(buf *outputBuffer, value *valueNode, level int) error {
 			if i > 0 {
 				buf.WriteString(", ")
 			}
-			if err := writeValueNodeAt(buf, child, level); err != nil {
+			if err := writeValueRecordAt(buf, child, level); err != nil {
 				return err
 			}
 		}
@@ -479,7 +478,7 @@ func writeValueNodeAt(buf *outputBuffer, value *valueNode, level int) error {
 				first = false
 				buf.WriteString(formatObjectKey(key))
 				buf.WriteString(" = ")
-				if err := writeValueNodeAt(buf, value.object[key], level); err != nil {
+				if err := writeValueRecordAt(buf, value.object[key], level); err != nil {
 					return err
 				}
 			}
@@ -507,7 +506,7 @@ func writeValueNodeAt(buf *outputBuffer, value *valueNode, level int) error {
 			}
 			buf.WriteString(formatObjectKey(key))
 			buf.WriteString(": ")
-			if err := writeValueNodeAt(buf, value.object[key], level); err != nil {
+			if err := writeValueRecordAt(buf, value.object[key], level); err != nil {
 				return err
 			}
 		}
@@ -715,14 +714,21 @@ func validConstName(name string) bool {
 }
 
 func validIdentifier(name string) bool {
-	l := lexer.New("const " + name + " = null;")
-	if tok := l.NextToken(); tok.Type != token.CONST {
+	if name == "" {
 		return false
 	}
-	if tok := l.NextToken(); tok.Type != token.IDENT || tok.Literal != name {
-		return false
+	for index, character := range []byte(name) {
+		if index == 0 {
+			if !((character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') || character == '_') {
+				return false
+			}
+			continue
+		}
+		if !((character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') || (character >= '0' && character <= '9') || character == '_') {
+			return false
+		}
 	}
-	return l.NextToken().Type == token.ASSIGN
+	return true
 }
 
 func reindent(data []byte, prefix, indent string) []byte {
@@ -825,7 +831,7 @@ func newMarshalStateWithLimits(limits Limits) *marshalState {
 }
 
 func (s *marshalState) enterValue() (func(), error) {
-	if err := s.budget.enter(token.Position{}, "canonical encoding"); err != nil {
+	if err := s.budget.enter(lexer.Position{}, "canonical encoding"); err != nil {
 		return nil, &DiagnosticError{msg: err.Error(), code: CodeLimit, phase: PhaseEncoding, severity: SeverityError}
 	}
 	return s.budget.leave, nil

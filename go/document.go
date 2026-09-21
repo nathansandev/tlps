@@ -7,7 +7,6 @@ import (
 	"reflect"
 
 	"github.com/nathansandev/tlps/go/lexer"
-	"github.com/nathansandev/tlps/go/token"
 )
 
 // Document is the parsed TLPS document root. Every top-level const is a
@@ -16,8 +15,8 @@ import (
 type Document struct {
 	source       string
 	names        []string
-	values       map[string]*valueNode
-	positions    map[string]token.Position
+	values       map[string]*valueRecord
+	positions    map[string]lexer.Position
 	defaultName  string
 	limits       Limits
 	declarations []*Declaration
@@ -31,24 +30,7 @@ func Parse(data []byte) (*Document, error) {
 
 // ParseWithLimits parses a document using explicit resource limits.
 func ParseWithLimits(data []byte, limits Limits) (*Document, error) {
-	limits = normalizeLimits(limits)
-	if int64(len(data)) > limits.MaxInputBytes {
-		return nil, inputLimitDiagnostic()
-	}
-	d := newDecoder(string(data))
-	d.limits = limits
-	// newDecoder primes the token lookahead using default limits. Re-prime it
-	// after installing caller limits so token accounting is operation-scoped.
-	d.l = lexer.New(d.input)
-	d.curToken = token.Token{}
-	d.peekToken = token.Token{}
-	d.tokens = 0
-	d.tokenLimitReported = false
-	d.nextToken()
-	d.nextToken()
-	d.budget = newTraversalBudget(limits)
-	d.converter = &converter{budget: d.budget}
-	return d.parseDocument()
+	return resolvePipeline(data, limits)
 }
 
 // ParseFile reads and parses a TLPS document.
@@ -73,62 +55,6 @@ func ParseFileWithLimits(path string, limits Limits) (*Document, error) {
 		return nil, inputLimitDiagnostic()
 	}
 	return ParseWithLimits(data, limits)
-}
-
-func (d *decoder) parseDocument() (*Document, error) {
-	for d.curToken.Type != token.EOF {
-		if d.defaultName != "" {
-			return nil, d.newDecodeError(d.curToken.Position, "default declaration must be the final statement")
-		}
-
-		switch d.curToken.Type {
-		case token.CONST:
-			if err := d.parseConstToMap(); err != nil {
-				return nil, err
-			}
-		case token.STRUCT:
-			if err := d.parseStructDefinition(); err != nil {
-				return nil, err
-			}
-		case token.TYPE:
-			if err := d.parseTypeDeclaration(); err != nil {
-				return nil, err
-			}
-		case token.ENUM:
-			if err := d.parseEnumDeclaration(); err != nil {
-				return nil, err
-			}
-		case token.DEFAULT:
-			if err := d.parseDefault(); err != nil {
-				return nil, err
-			}
-		default:
-			if d.curToken.Type == token.ILLEGAL && d.curToken.Literal != "" {
-				return nil, d.newDecodeError(d.curToken.Position, "%s", d.curToken.Literal)
-			}
-			return nil, d.newDecodeError(d.curToken.Position, "expected const, struct, type, enum, or default declaration, got %s", d.curToken.Type)
-		}
-
-		if d.peekIs(token.SEMICOLON) {
-			d.nextToken()
-		}
-		d.nextToken()
-	}
-
-	if len(d.errors) != 0 {
-		return nil, d.allErrors()
-	}
-
-	return &Document{
-		source:       d.input,
-		names:        append([]string(nil), d.constNames...),
-		values:       d.documentConsts,
-		positions:    d.constPositions,
-		defaultName:  d.defaultName,
-		limits:       d.limits,
-		declarations: append([]*Declaration(nil), d.declarationRecords...),
-		schema:       &Schema{declarations: append([]*Declaration(nil), d.declarationRecords...), types: cloneTypes(d.typeRegistry)},
-	}, nil
 }
 
 // Declarations returns immutable top-level records in source order.
@@ -166,7 +92,15 @@ func (d *Document) Root() *Value {
 	if d == nil {
 		return nil
 	}
-	node := &valueNode{kind: valueObject, object: make(map[string]*valueNode, len(d.names)), keyPos: make(map[string]token.Position, len(d.names)), keyQuoted: make(map[string]bool, len(d.names)), objectKeys: append([]string(nil), d.names...), typ: compositeType(TypeMap, BuiltinType("any")), origin: "document root"}
+	node := &valueRecord{
+		kind:       valueObject,
+		object:     make(map[string]*valueRecord, len(d.names)),
+		keyPos:     make(map[string]lexer.Position, len(d.names)),
+		keyQuoted:  make(map[string]bool, len(d.names)),
+		objectKeys: append([]string(nil), d.names...),
+		typ:        compositeType(TypeMap, BuiltinType("any")),
+		origin:     "document root",
+	}
 	for _, name := range d.names {
 		if view := d.Value(name); view != nil {
 			node.object[name] = view.node
@@ -223,7 +157,7 @@ func (d *Document) Names() []string {
 
 // Source returns a copy of the original source text when the document was
 // parsed from text. It is useful for preserving schema declarations because
-// the legacy value-only Marshal API intentionally remains unchanged.
+// the value-only Marshal API intentionally remains unchanged.
 func (d *Document) Source() string {
 	if d == nil {
 		return ""
@@ -248,16 +182,17 @@ func (d *Document) DefaultName() (string, bool) {
 	return d.defaultName, true
 }
 
-// Decode decodes the complete implicit root into v.
+// Decode decodes the complete implicit root into v. Conversion consumes the
+// already-published valueRecord graph and never reparses Document.Source.
 func (d *Document) Decode(v any) error {
+	if d == nil {
+		return fmt.Errorf("tlps: cannot decode a nil document")
+	}
 	rv, err := destination(v)
 	if err != nil {
 		return err
 	}
-	worker := newDecoder(d.source)
-	worker.limits = d.limits
-	worker.budget = newTraversalBudget(d.limits)
-	worker.converter = &converter{budget: worker.budget}
+	worker := newDocumentDecoder(d.source, d.limits)
 	if rv.Kind() == reflect.Struct {
 		for _, name := range d.names {
 			field, ok := worker.resolveField(rv, name)
@@ -271,7 +206,7 @@ func (d *Document) Decode(v any) error {
 		return nil
 	}
 	if rv.Kind() != reflect.Map || rv.Type().Key().Kind() != reflect.String {
-		return worker.newDecodeError(worker.curPos(), "can only decode the root to a struct or map with string keys, got %s", rv.Kind())
+		return worker.newDecodeError(d.position(), "can only decode the root to a struct or map with string keys, got %s", rv.Kind())
 	}
 	if rv.IsNil() {
 		rv.Set(reflect.MakeMap(rv.Type()))
@@ -286,6 +221,9 @@ func (d *Document) Decode(v any) error {
 
 // DecodeNamed decodes one named root child into v.
 func (d *Document) DecodeNamed(name string, v any) error {
+	if d == nil {
+		return fmt.Errorf("tlps: named value %q not found", name)
+	}
 	value, ok := d.values[name]
 	if !ok {
 		return fmt.Errorf("tlps: named value %q not found", name)
@@ -294,10 +232,7 @@ func (d *Document) DecodeNamed(name string, v any) error {
 	if err != nil {
 		return err
 	}
-	worker := newDecoder(d.source)
-	worker.limits = d.limits
-	worker.budget = newTraversalBudget(d.limits)
-	worker.converter = &converter{budget: worker.budget}
+	worker := newDocumentDecoder(d.source, d.limits)
 	return worker.setGoValue(value, rv)
 }
 
@@ -317,27 +252,19 @@ func destination(v any) (reflect.Value, error) {
 	return rv.Elem(), nil
 }
 
-func setMapEntry(d *decoder, rv reflect.Value, key string, value *valueNode) error {
-	mapKey := reflect.ValueOf(key).Convert(rv.Type().Key())
-	if rv.Type().Elem().Kind() == reflect.Interface {
-		if rv.Type().Elem().NumMethod() != 0 {
-			return d.newDecodeError(valuePosition(value), "cannot decode into an interface with methods %s", rv.Type().Elem())
-		}
-		converted, err := d.converter.clone(value)
-		if err != nil {
-			return d.valueTraversalError(valuePosition(value), err)
-		}
-		if converted == nil {
-			rv.SetMapIndex(mapKey, reflect.Zero(rv.Type().Elem()))
-		} else {
-			rv.SetMapIndex(mapKey, reflect.ValueOf(converted))
-		}
-		return nil
+func (d *Document) position() lexer.Position {
+	if d == nil {
+		return lexer.Position{}
 	}
-	mapValue := reflect.New(rv.Type().Elem()).Elem()
-	if err := d.setGoValue(value, mapValue); err != nil {
-		return err
+	for _, declaration := range d.declarations {
+		if declaration != nil && declaration.span.Start.Line > 0 {
+			return declaration.span.Start
+		}
 	}
-	rv.SetMapIndex(mapKey, mapValue)
-	return nil
+	for _, name := range d.names {
+		if position := d.positions[name]; position.Line > 0 {
+			return position
+		}
+	}
+	return lexer.Position{}
 }

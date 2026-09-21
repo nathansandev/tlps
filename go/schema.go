@@ -1,6 +1,6 @@
 package tlps
 
-import "github.com/nathansandev/tlps/go/token"
+import "github.com/nathansandev/tlps/go/lexer"
 
 // DeclarationKind identifies a top-level declaration.
 type DeclarationKind string
@@ -17,20 +17,12 @@ const (
 // declaration, value, or diagnostic. Start and End use scalar columns and
 // UTF-8 byte offsets. End is the position immediately after the range.
 type SourceSpan struct {
-	Start token.Position
-	End   token.Position
+	Start lexer.Position
+	End   lexer.Position
 }
 
-func pointSpan(pos token.Position) SourceSpan {
+func pointSpan(pos lexer.Position) SourceSpan {
 	return SourceSpan{Start: pos, End: pos}
-}
-
-func tokenSpan(tok token.Token) SourceSpan {
-	end := tok.End
-	if end == (token.Position{}) {
-		end = tok.Position
-	}
-	return SourceSpan{Start: tok.Position, End: end}
 }
 
 // Declaration is an immutable top-level declaration record.
@@ -42,8 +34,8 @@ type Declaration struct {
 	dependencies []string
 	declaredType *Type
 	inferredType *Type
-	value        *valueNode
-	refPos       token.Position
+	value        *valueRecord
+	refPos       lexer.Position
 	structDef    *structDefinition
 	alias        *Type
 	enum         *enumDefinition
@@ -106,9 +98,9 @@ func (d *Declaration) Value() *Value {
 	}
 	node := shallowValue(d.value)
 	node.declaredType = d.declaredType
-	if d.refPos != (token.Position{}) {
+	if d.refPos != (lexer.Position{}) {
 		// A direct const reference retains the reference-site position and
-		// origin on this view; the shared referenced node is untouched.
+		// origin on this view; the shared referenced record is untouched.
 		node.pos = d.refPos
 		node.span = SourceSpan{Start: d.refPos, End: d.refPos}
 		node.origin = "const reference"
@@ -260,8 +252,8 @@ type enumDefinition struct {
 }
 type enumMember struct {
 	name  string
-	value *valueNode
-	pos   token.Position
+	value *valueRecord
+	pos   lexer.Position
 }
 
 type EnumSchema struct{ def *enumDefinition }
@@ -347,7 +339,7 @@ const (
 )
 
 // Value is an immutable typed value view.
-type Value struct{ node *valueNode }
+type Value struct{ node *valueRecord }
 
 func (v *Value) Category() ValueCategory {
 	if v == nil || v.node == nil {
@@ -388,9 +380,9 @@ func (v *Value) DynamicType() *Type {
 	}
 	return v.node.dynamicType
 }
-func (v *Value) Position() token.Position {
+func (v *Value) Position() lexer.Position {
 	if v == nil || v.node == nil {
-		return token.Position{}
+		return lexer.Position{}
 	}
 	return v.node.pos
 }
@@ -543,9 +535,9 @@ func (v *Value) UnionDiscriminator() string {
 	}
 	return v.node.unionDiscriminator
 }
-func (v *Value) UnionDiscriminatorPosition() token.Position {
+func (v *Value) UnionDiscriminatorPosition() lexer.Position {
 	if v == nil || v.node == nil {
-		return token.Position{}
+		return lexer.Position{}
 	}
 	return v.node.unionDiscriminatorPos
 }
@@ -578,8 +570,8 @@ func (v *Value) Equal(other *Value) bool {
 	return equalTypedValue(v.node, other.node)
 }
 
-func equalTypedValue(a, b *valueNode) bool {
-	if !equalValueNodes(a, b) {
+func equalTypedValue(a, b *valueRecord) bool {
+	if !equalValueRecords(a, b) {
 		return false
 	}
 	if a == nil || b == nil {
