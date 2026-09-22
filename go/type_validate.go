@@ -5,6 +5,10 @@ import "github.com/nathansandev/tlps/go/lexer"
 // This file contains root-owned semantic comparison and view-copy helpers.
 // Type inference and validation belong exclusively to go/resolver.
 
+// unionDiscriminatorKey is the metadata key carried by discriminated union
+// values to select their branch.
+const unionDiscriminatorKey = "$type"
+
 func shallowValue(v *valueRecord) *valueRecord {
 	if v == nil {
 		return nil

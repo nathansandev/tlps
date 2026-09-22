@@ -13,6 +13,13 @@ import (
 
 const maxFieldMapCacheSize = 128
 
+// diagnosticPathSegment escapes a value key for use inside a diagnostic path,
+// following the JSON Pointer escaping rules.
+func diagnosticPathSegment(value string) string {
+	value = strings.ReplaceAll(value, "~", "~0")
+	return strings.ReplaceAll(value, "/", "~1")
+}
+
 type traversalError struct {
 	pos   lexer.Position
 	msg   string

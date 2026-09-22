@@ -147,13 +147,8 @@ The `dev/` tree below is the standardized development workflow. It is identical 
     │   ├── high/               # Important but non-blocking: architecture, tooling
     │   ├── medium/             # Quality-of-life: documentation gaps, minor fixes
     │   └── low/                # Nice-to-have: optimizations, polish
-    └── done/                   # Archive of completed work
-        ├── plans/              # Completed plans (moved here when finished)
-        └── issues/             # Completed issues (same severity subfolders)
-            ├── critical/
-            ├── high/
-            ├── medium/
-            └── low/
+    └── archive/                # Archive of completed plans
+        └── plans/              # Completed plans (moved here when finished)
 ```
 
 ### Development Artifacts
@@ -164,7 +159,8 @@ The `dev/` tree below is the standardized development workflow. It is identical 
 - All documentation files should end with a `Last reviewed: YYYY-MM-DD` footer so freshness is visible at a glance.
 - Date fields (`created`, `last_updated`, `Last reviewed` footers) must use the actual current date obtained by running `date +%Y-%m-%d` when needed. Do not hardcode or guess dates.
 - Use kebab-case for all filenames.
-- When a plan or issue is fully completed, move it to `dev/done/plans/` or `dev/done/issues/{severity}/` respectively.
+- When a plan is fully completed, move it to `dev/archive/plans/`. Completed
+  issue handling follows the issue workflow defined for the repository.
 
 ### Documentation Standards
 

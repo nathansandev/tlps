@@ -1,7 +1,8 @@
-# TLPS Go Baseline (Plan 071 Phase 0)
+# TLPS Go Baseline (Plan 071)
 
-Status: Phase 0 complete (A0.1-A0.3). Documentation and analysis only.
-Owner plan: `dev/plans/071-tlps-go-alignment.md`
+Status: Complete. The Go baseline and layered pipeline work for plan 071 is
+done; this record is the accepted handoff.
+Owner plan: `dev/archive/plans/071-tlps-go-alignment.md` (archived)
 Consumers: plan 072 (specification/fixture handoff), then plan 073 after the
 072 queue decision.
 
@@ -9,6 +10,33 @@ This document freezes the observed Go public surface, test dispositions, and
 the portable semantic handoff that plan 072 may consume. It is not a release
 claim, not a v0.4.0 guarantee, and not language authority. Go-private layout
 and Go-only output never override `docs/tlps-language-specification.md`.
+
+---
+
+## Completion handoff (plan 071)
+
+Plan 071 is complete. The Go baseline and layered pipeline work described in
+`dev/archive/plans/071-tlps-go-alignment.md` is accepted. Useful facts:
+
+- The production parse path is the layered pipeline: lossless lexer
+  (`go/lexer`), error-tolerant CST parser (`go/parser`), unresolved AST builder
+  (`go/ast`), and semantic resolver (`go/resolver`), published through
+  `resolvePipeline` in `go/resolve.go`. `go/token` is folded into `go/lexer`.
+- The internal semantic value record is `valueRecord` in the root `tlps`
+  package; the legacy `valueNode` name is retired.
+- `Document`, schema, declaration, type, field, and value views are immutable
+  and defensively published; references are deep-copied at exposure through
+  the resolver's `cloneValue`.
+- Reflection remains conversion-only: parsing, resolution, and validation do
+  not consult the destination Go type.
+- Verification passed: `go -C go test -count=1 ./...` (all packages, including
+  `go/tests/spec`) and `go -C go vet ./...`.
+- Historical legacy-versus-layered differential parity is unavailable: the
+  single-pass decoder was removed with the layered adoption, so no independent
+  legacy comparison exists. It is not a gate for this plan or its consumers.
+- Downstream ownership is unchanged: plan 072 (discriminator spec/fixtures),
+  then 073 (canonical encoding), 074 (diagnostics), 075 (resource limits), and
+  076 (verification/hardening) consume this baseline in queue order.
 
 ---
 
@@ -644,4 +672,4 @@ go/
   tests/spec/      shared fixture runner (semanticVersion v0.3.0)
 ```
 
-Last reviewed: 2026-09-20
+Last reviewed: 2026-09-21

@@ -717,18 +717,30 @@ func validIdentifier(name string) bool {
 	if name == "" {
 		return false
 	}
-	for index, character := range []byte(name) {
-		if index == 0 {
-			if !((character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') || character == '_') {
-				return false
-			}
-			continue
+	// Lex "const <name> = null;" and require the exact token sequence
+	// CONST, IDENT(name), ASSIGN. Reserved words (const, struct, type,
+	// enum, default, true, false, null) and malformed spellings produce a
+	// different sequence, so they are rejected and quoted when used as keys.
+	tokens := lexer.ScanString("const " + name + " = null;")
+	index := 0
+	next := func() lexer.Token {
+		for index < len(tokens) && tokens[index].Kind.IsTrivia() {
+			index++
 		}
-		if !((character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') || (character >= '0' && character <= '9') || character == '_') {
-			return false
+		if index < len(tokens) {
+			tok := tokens[index]
+			index++
+			return tok
 		}
+		return lexer.Token{Kind: lexer.KindEOF}
 	}
-	return true
+	if tok := next(); tok.Kind != lexer.KindConst {
+		return false
+	}
+	if tok := next(); tok.Kind != lexer.KindIdent || tok.Text != name {
+		return false
+	}
+	return next().Kind == lexer.KindAssign
 }
 
 func reindent(data []byte, prefix, indent string) []byte {

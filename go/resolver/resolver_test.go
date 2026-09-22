@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/nathansandev/tlps/go/ast"
@@ -53,18 +54,109 @@ func TestResolveUnknownNamesAndMalformedASTProvenance(t *testing.T) {
 }
 
 func TestResolveEnumsNumbersAndRecursion(t *testing.T) {
-	result, err := resolveSource(t, "enum Mode: string { dev = \"dev\"; prod = \"prod\"; }\nstruct Node { value: int8; next: optional<Node>; }\nconst mode: Mode = \"dev\";\nconst number: int8 = 127;")
+	// Builtin type names cannot be top-level const names (spec: lexical
+	// structure / reserved names). Use a non-reserved identifier for the
+	// successful raw-number path.
+	result, err := resolveSource(t, "enum Mode: string { dev = \"dev\"; prod = \"prod\"; }\nstruct Node { value: int8; next: optional<Node>; }\nconst mode: Mode = \"dev\";\nconst n: int8 = 127;")
 	if err != nil { t.Fatalf("Resolve: %v", err) }
 	if result.Values["mode"].EnumName != "Mode" || result.Values["mode"].EnumMember != "dev" { t.Fatalf("enum metadata: %+v", result.Values["mode"]) }
-	if result.Values["number"].RawNumber != "127" { t.Fatalf("raw number lost: %+v", result.Values["number"]) }
+	if result.Values["n"].RawNumber != "127" { t.Fatalf("raw number lost: %+v", result.Values["n"]) }
 	if _, err := resolveSource(t, "const tooLarge: uint8 = 256;"); err == nil { t.Fatal("expected numeric range error") }
 	if _, err := resolveSource(t, "struct Bad { next: Bad; }"); err == nil { t.Fatal("expected unguarded recursion error") }
+	if _, err := resolveSource(t, "const number: int8 = 1;"); err == nil {
+		t.Fatal("expected built-in type name conflict for const number")
+	}
 }
 
 func TestResolveUnionAndDiscriminatorMetadata(t *testing.T) {
+	// Distinct named struct branches must select exactly one branch without
+	// retaining diagnostics from rejected candidates.
 	result, err := resolveSource(t, "struct Left { value: string; }\nstruct Right { value: int32; }\ntype Choice = Left | Right;\nconst choice: Choice = Left{value = \"ok\"};")
 	if err != nil { t.Fatalf("Resolve: %v", err) }
 	choice := result.Values["choice"]
 	if choice.UnionBranch != "struct:Left" || len(choice.UnionPath) != 1 { t.Fatalf("union metadata: %+v", choice) }
+	if choice.StructName != "Left" || choice.DynamicType == nil || choice.DynamicType.Identity != "struct:Left" {
+		t.Fatalf("union dynamic branch: %+v", choice)
+	}
+	if len(result.Diagnostics) != 0 {
+		t.Fatalf("successful union selection left diagnostics: %+v", result.Diagnostics)
+	}
 	if _, err := resolveSource(t, "type Bad = map<string> | map<number>;\nconst x: Bad = {a: \"v\"};"); err == nil { t.Fatal("expected invalid unnamed discriminator union") }
+	if _, err := resolveSource(t, "struct Left { value: string; }\nstruct Right { value: int32; }\ntype Choice = Left | Right;\nconst choice: Choice = Right{value = \"no\"};"); err == nil {
+		t.Fatal("expected union branch type mismatch")
+	}
+}
+
+func firstDiagnostic(t *testing.T, err error) Diagnostic {
+	t.Helper()
+	var diagnostics *DiagnosticsError
+	if !errors.As(err, &diagnostics) || diagnostics == nil || len(diagnostics.Diagnostics) == 0 {
+		t.Fatalf("expected DiagnosticsError, got %v", err)
+	}
+	return diagnostics.Diagnostics[0]
+}
+
+func TestResolveNestedDiagnosticSpans(t *testing.T) {
+	// Nested type-mismatch is intentionally attributed to the parent container
+	// opening delimiter (shared type-mismatch fixture: offset of '[').
+	const typeMismatchSrc = "const x: array<string> = [1];"
+	_, err := resolveSource(t, typeMismatchSrc)
+	if err == nil {
+		t.Fatal("expected nested array type-mismatch")
+	}
+	d := firstDiagnostic(t, err)
+	if d.Kind != DiagTypeMismatch {
+		t.Fatalf("kind = %q, want %q", d.Kind, DiagTypeMismatch)
+	}
+	bracket := strings.IndexByte(typeMismatchSrc, '[')
+	if d.Span.Start != bracket || d.Pos.Offset != bracket {
+		t.Fatalf("type-mismatch span/pos = %+v/%+v, want container '[' at %d", d.Span, d.Pos, bracket)
+	}
+
+	// Nested numeric overflow must keep the number lexeme span so root numeric
+	// position adjustment is not applied to an inappropriate parent delimiter.
+	const numericSrc = "const x: array<uint8> = [256];"
+	_, err = resolveSource(t, numericSrc)
+	if err == nil {
+		t.Fatal("expected nested numeric-range")
+	}
+	d = firstDiagnostic(t, err)
+	if d.Kind != DiagNumericRange {
+		t.Fatalf("kind = %q, want %q", d.Kind, DiagNumericRange)
+	}
+	numberStart := strings.IndexByte(numericSrc, '2')
+	if d.Span.Start != numberStart || d.Pos.Offset != numberStart {
+		t.Fatalf("numeric-range span/pos = %+v/%+v, want number at %d", d.Span, d.Pos, numberStart)
+	}
+
+	// Nested unknown field must keep the offending field name span, not the
+	// enclosing array/map container.
+	const unknownFieldSrc = "struct Point { x: int32; }\nconst pts: array<Point> = [Point{y = 1}];"
+	_, err = resolveSource(t, unknownFieldSrc)
+	if err == nil {
+		t.Fatal("expected nested unknown-field")
+	}
+	d = firstDiagnostic(t, err)
+	if d.Kind != DiagUnknownField {
+		t.Fatalf("kind = %q, want %q", d.Kind, DiagUnknownField)
+	}
+	fieldStart := strings.LastIndexByte(unknownFieldSrc, 'y')
+	if d.Span.Start != fieldStart || d.Pos.Offset != fieldStart {
+		t.Fatalf("unknown-field span/pos = %+v/%+v, want field 'y' at %d", d.Span, d.Pos, fieldStart)
+	}
+
+	// Nested unknown reference must keep the reference identifier span.
+	const unknownRefSrc = "const x: array<int32> = [missing];"
+	_, err = resolveSource(t, unknownRefSrc)
+	if err == nil {
+		t.Fatal("expected nested unknown-name reference")
+	}
+	d = firstDiagnostic(t, err)
+	if d.Kind != DiagUnknownName {
+		t.Fatalf("kind = %q, want %q", d.Kind, DiagUnknownName)
+	}
+	refStart := strings.Index(unknownRefSrc, "missing")
+	if d.Span.Start != refStart || d.Pos.Offset != refStart {
+		t.Fatalf("unknown-name span/pos = %+v/%+v, want reference at %d", d.Span, d.Pos, refStart)
+	}
 }

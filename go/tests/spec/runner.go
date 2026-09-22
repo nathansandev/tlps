@@ -682,7 +682,18 @@ func compareError(source []byte, actual error, expected errorExpectation) error 
 	if category != expected.category {
 		return fmt.Errorf("error category differs: expected %q, got %q (%v)", expected.category, category, actual)
 	}
-	line, column, ok := errorPosition(actual)
+	line, column, ok := 0, 0, false
+	// Prefer the structured diagnostic that produced the classified category so
+	// multi-error wrappers still report the fixture-authoritative span.
+	if diagnostic, found := diagnosticForCategory(actual, category); found {
+		line, column, ok = diagnostic.Line, diagnostic.Column, diagnostic.Line > 0 && diagnostic.Column > 0
+		if !ok && diagnostic.PrimarySpan.Start.Line > 0 {
+			line, column, ok = diagnostic.PrimarySpan.Start.Line, diagnostic.PrimarySpan.Start.Column, diagnostic.PrimarySpan.Start.Column > 0
+		}
+	}
+	if !ok {
+		line, column, ok = errorPosition(actual)
+	}
 	if !ok {
 		// The input-byte limit is charged before lexing and intentionally has no
 		// source context in its public error string. Its canonical position is
@@ -698,6 +709,21 @@ func compareError(source []byte, actual error, expected errorExpectation) error 
 		return fmt.Errorf("error position differs: expected offset=%d line=%d column=%d, got offset=%d line=%d column=%d", expected.offset, expected.line, expected.column, offset, line, column)
 	}
 	return nil
+}
+
+// diagnosticForCategory selects the structured diagnostic whose message maps to
+// category, falling back to the primary diagnostic.
+func diagnosticForCategory(err error, category string) (tlps.Diagnostic, bool) {
+	diagnostics := tlps.Diagnostics(err)
+	if len(diagnostics) == 0 {
+		return tlps.DiagnosticOf(err)
+	}
+	for _, diagnostic := range diagnostics {
+		if classifyMessage(strings.ToLower(diagnostic.Message), diagnostic.Cause) == category {
+			return diagnostic, true
+		}
+	}
+	return diagnostics[0], true
 }
 
 func isForwardReference(source []byte, err error) bool {
@@ -775,10 +801,65 @@ func sourceByteOffset(source []byte, line, column int) int {
 }
 
 func classifyError(err error) string {
-	message := strings.ToLower(err.Error())
-	if strings.Contains(message, "value is not a declared member of enum") {
-		return "enum-value-mismatch"
+	// Collect every diagnostic message. Parser recovery often emits a generic
+	// "expected ..." / "missing ..." note before the underlying scanner failure
+	// (BOM, non-ASCII identifier). Spec fixtures classify the specific cause.
+	messages := []string{strings.ToLower(err.Error())}
+	var cause error
+	if diagnostics := tlps.Diagnostics(err); len(diagnostics) > 0 {
+		messages = messages[:0]
+		for _, diagnostic := range diagnostics {
+			if diagnostic.Message != "" {
+				messages = append(messages, strings.ToLower(diagnostic.Message))
+			}
+			if cause == nil && diagnostic.Cause != nil {
+				cause = diagnostic.Cause
+			}
+		}
+		if len(messages) == 0 {
+			messages = append(messages, strings.ToLower(err.Error()))
+		}
+	} else if diagnostic, ok := tlps.DiagnosticOf(err); ok {
+		if diagnostic.Message != "" {
+			messages = []string{strings.ToLower(diagnostic.Message)}
+		}
+		cause = diagnostic.Cause
 	}
+
+	// Prefer message-specific categories that would otherwise lose to a broader
+	// matching cause (enum member vs type-mismatch) or to recovery notes
+	// (illegal character vs expected-literal-value).
+	for _, message := range messages {
+		switch {
+		case strings.Contains(message, "value is not a declared member of enum"):
+			return "enum-value-mismatch"
+		case strings.Contains(message, "illegal character"):
+			// Scanner-rejected bytes other than leading '+'/'.' (rewritten to
+			// invalid-number) are declaration/syntax failures such as `string?`.
+			return "invalid-declaration"
+		}
+	}
+
+	// Prefer the most specific category among all diagnostics so a trailing
+	// scanner BOM/non-ASCII note wins over an earlier recovery "expected" note.
+	best := ""
+	bestRank := -1
+	if category := classifyCause(cause, err); category != "" {
+		best, bestRank = category, categoryRank(category)
+	}
+	for _, message := range messages {
+		category := classifyMessage(message, nil)
+		if category == "" {
+			continue
+		}
+		if rank := categoryRank(category); rank > bestRank {
+			best, bestRank = category, rank
+		}
+	}
+	return best
+}
+
+func classifyCause(cause, err error) string {
 	causes := []struct {
 		cause    error
 		category string
@@ -809,9 +890,24 @@ func classifyError(err error) string {
 		{tlps.ErrDiscriminatorMismatch, "type-mismatch"},
 	}
 	for _, entry := range causes {
-		if errors.Is(err, entry.cause) {
+		if cause != nil && errors.Is(cause, entry.cause) {
 			return entry.category
 		}
+		if cause == nil && errors.Is(err, entry.cause) {
+			return entry.category
+		}
+	}
+	return ""
+}
+
+func classifyMessage(message string, cause error) string {
+	if cause != nil {
+		if category := classifyCause(cause, cause); category != "" {
+			return category
+		}
+	}
+	if strings.Contains(message, "value is not a declared member of enum") {
+		return "enum-value-mismatch"
 	}
 	switch {
 	case strings.Contains(message, "input exceeds configured limit"),
@@ -851,6 +947,8 @@ func classifyError(err error) string {
 	case strings.Contains(message, "got illegal (\".\")"),
 		strings.Contains(message, "got illegal (\"+\")"):
 		return "invalid-number"
+	case strings.Contains(message, "illegal character"):
+		return "invalid-declaration"
 	case strings.Contains(message, "enum members require semicolon"):
 		return "enum-separator"
 	case strings.Contains(message, "default declaration must be the final"):
@@ -865,10 +963,38 @@ func classifyError(err error) string {
 		return "missing-comma"
 	case strings.Contains(message, "expected literal value"):
 		return "invalid-value"
-	case strings.Contains(message, "expected "):
+	case strings.Contains(message, "expected "),
+		strings.HasPrefix(message, "missing "):
 		return "invalid-declaration"
 	}
 	return ""
+}
+
+// categoryRank prefers specific lexical and semantic categories over generic
+// recovery classifications when multiple diagnostics are present.
+func categoryRank(category string) int {
+	switch category {
+	case "bom", "nul", "invalid-utf8", "non-ascii-identifier",
+		"unterminated-string", "unterminated-comment", "unescaped-control",
+		"non-scalar-escape", "invalid-numeric-escape", "truncated-numeric-escape",
+		"truncated-escape", "unknown-escape", "invalid-number":
+		return 100
+	case "type-mismatch", "numeric-range", "enum-value-mismatch",
+		"duplicate-struct", "duplicate-field", "duplicate-key", "duplicate-declaration",
+		"duplicate-enum-member", "duplicate-union-branch", "unknown-field", "unknown-struct",
+		"unknown-type", "struct-const-conflict", "type-arity", "empty-inference",
+		"invalid-optional", "invalid-optional-default", "ambiguous-type",
+		"missing-required-field", "unguarded-recursion", "invalid-discriminator",
+		"resource-limit", "enum-separator", "default-not-final", "default-target",
+		"reserved-name", "reserved-object-key", "missing-comma", "forward-reference":
+		return 80
+	case "invalid-value":
+		return 40
+	case "invalid-declaration":
+		return 20
+	default:
+		return 0
+	}
 }
 
 func containsReservedToken(message string) bool {

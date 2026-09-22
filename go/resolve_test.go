@@ -211,6 +211,9 @@ func TestLayeredPipelineRepresentativeDiagnostics(t *testing.T) {
 	}
 }
 
+// Spec fixtures for string lexical errors (unknown-escape, surrogate-escape,
+// out-of-range-escape, invalid-numeric-escape, unescaped-control) point at the
+// opening quote, not the interior offending byte. Keep this root test aligned.
 func TestLayeredPipelineStringDiagnosticUsesOffendingByte(t *testing.T) {
 	source := `const value = "\q";`
 	_, err := ParseWithLimits([]byte(source), DefaultLimits())
@@ -221,8 +224,8 @@ func TestLayeredPipelineStringDiagnosticUsesOffendingByte(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing diagnostic: %v", err)
 	}
-	want := strings.Index(source, `\`)
+	want := strings.Index(source, `"`)
 	if diagnostic.PrimarySpan.Start.Offset != want {
-		t.Fatalf("diagnostic offset=%d want %d", diagnostic.PrimarySpan.Start.Offset, want)
+		t.Fatalf("diagnostic offset=%d want %d (opening quote per spec fixtures)", diagnostic.PrimarySpan.Start.Offset, want)
 	}
 }

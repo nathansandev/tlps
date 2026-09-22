@@ -137,6 +137,22 @@ func (r *resolver) problem(kind DiagnosticKind, phase Phase, span lexer.Span, pa
 	return r.err()
 }
 
+func (r *resolver) repositionLast(span lexer.Span) {
+	if r == nil || r.result == nil || len(r.result.Diagnostics) == 0 {
+		return
+	}
+	last := &r.result.Diagnostics[len(r.result.Diagnostics)-1]
+	// Only nested type-mismatch diagnostics are attributed to the parent
+	// container opening delimiter (shared fixture expectation on '[' / '{').
+	// Numeric-range, unknown-field, unknown-name, unknown-reference, missing
+	// field, limit, and similar child errors must retain the child span.
+	if last.Kind != DiagTypeMismatch {
+		return
+	}
+	last.Span = span
+	last.Pos = r.position(span.Start)
+}
+
 func (r *resolver) position(offset int) lexer.Position {
 	if offset < 0 {
 		offset = 0
@@ -203,7 +219,6 @@ func (r *resolver) declaration(index int, d *ast.Declaration) error {
 		record.Struct, record.InferredType = structDef, typ
 		for _, field := range d.Fields {
 			if err := r.structField(typ, structDef, field); err != nil { return err }
-			for _, dependency := range typeDependencies(structDef.Fields[len(structDef.Fields)-1].Type) { record.Dependencies = appendUnique(record.Dependencies, dependency) }
 		}
 	case ast.DeclEnum:
 		record.Kind = "enum"
@@ -215,7 +230,13 @@ func (r *resolver) declaration(index int, d *ast.Declaration) error {
 		typ := &TypeRecord{Kind: TypeEnum, Name: d.Name, Identity: "enum:" + d.Name, Underlying: underlying, Enum: enumDef}
 		r.types[d.Name], r.result.Types[d.Name] = typ, typ
 		record.Enum, record.DeclaredType, record.InferredType = enumDef, underlying, typ
-		if len(d.EnumMembers) > r.limits.MaxEnumMembers { return r.problem(DiagLimit, PhaseBudget, d.Span, "", "enum member limit exceeded") }
+		if len(d.EnumMembers) > r.limits.MaxEnumMembers {
+			span := d.Span
+			if member := d.EnumMembers[r.limits.MaxEnumMembers]; member != nil {
+				span = firstNonEmptySpan(member.NameSpan, member.Span, d.Span)
+			}
+			return r.problem(DiagLimit, PhaseBudget, span, "", "enum member limit exceeded")
+		}
 		r.totalEnumMembers += len(d.EnumMembers)
 		if r.totalEnumMembers > r.limits.MaxTotalEnumMembers { return r.problem(DiagLimit, PhaseBudget, d.Span, "", "total enum member limit exceeded") }
 		for _, member := range d.EnumMembers {
@@ -341,13 +362,32 @@ func (r *resolver) resolveTypeExpr(expr *ast.TypeExpr, self string) (*TypeRecord
 	defer func() { r.typeDepth-- }()
 	if expr.Kind == ast.TypeUnion {
 		branches := make([]*TypeRecord, 0, len(expr.Branches))
-		for _, branch := range expr.Branches { typ, err := r.resolveTypeExpr(branch, self); if err != nil { return nil, err }; branches = append(branches, flattenBranches(typ)...)}
+		for _, branch := range expr.Branches {
+			typ, err := r.resolveTypeExpr(branch, self)
+			if err != nil { return nil, err }
+			branches = append(branches, flattenBranches(typ)...)
+			if len(branches) > r.limits.MaxUnionBranches {
+				span := expr.Span
+				if branch != nil && !branch.Span.Empty() {
+					span = branch.Span
+				}
+				return nil, r.problem(DiagLimit, PhaseBudget, span, "", "union branch limit exceeded")
+			}
+		}
 		if len(branches) < 2 { return branches[0], nil }
-		if len(branches) > r.limits.MaxUnionBranches { return nil, r.problem(DiagLimit, PhaseBudget, expr.Span, "", "union branch limit exceeded") }
 		r.totalUnionBranches += len(branches)
 		if r.totalUnionBranches > r.limits.MaxTotalUnionBranches { return nil, r.problem(DiagLimit, PhaseBudget, expr.Span, "", "total union branch limit exceeded") }
 		seen := map[string]bool{}
-		for _, branch := range branches { if seen[branch.Identity] { return nil, r.problem(DiagDuplicateBranch, PhaseValidation, branchSpan(expr), "", "duplicate union branch %s", typeString(branch)) }; seen[branch.Identity] = true }
+		for _, branch := range branches {
+			if seen[branch.Identity] {
+				span := branchSpan(expr)
+				if r.current != nil && r.current.Kind == "type" && !r.current.NameSpan.Empty() {
+					span = r.current.NameSpan
+				}
+				return nil, r.problem(DiagDuplicateBranch, PhaseValidation, span, "", "duplicate union branch %s", typeString(branch))
+			}
+			seen[branch.Identity] = true
+		}
 		typ := &TypeRecord{Kind: TypeUnion, Identity: "union:["+joinTypeIdentities(branches)+"]", Branches: branches}
 		if err := r.validateUnionShape(typ, expr.Span); err != nil { return nil, err }
 		return typ, nil
@@ -355,17 +395,24 @@ func (r *resolver) resolveTypeExpr(expr *ast.TypeExpr, self string) (*TypeRecord
 	if expr.Kind == ast.TypeConstructor {
 		if expr.Name != "array" && expr.Name != "map" && expr.Name != "tuple" && expr.Name != "optional" { return nil, r.problem(DiagUnknownType, PhaseResolution, expr.NameSpan, "", "type constructor %q is not portable", expr.Name) }
 		if len(expr.Args) == 0 || (expr.Name != "tuple" && len(expr.Args) != 1) || (expr.Name == "tuple" && len(expr.Args) < 1) {
+			aritySpan := closingSpan(expr.Span)
 			if expr.Name == "tuple" {
-				return nil, r.problem(DiagTypeArity, PhaseResolution, expr.Span, "", "tuple requires at least one type argument")
+				return nil, r.problem(DiagTypeArity, PhaseResolution, aritySpan, "", "tuple requires at least one type argument")
 			}
 			if len(expr.Args) == 0 {
-				return nil, r.problem(DiagTypeArity, PhaseResolution, expr.Span, "", "%s requires exactly one type argument", expr.Name)
+				return nil, r.problem(DiagTypeArity, PhaseResolution, aritySpan, "", "%s requires exactly one type argument", expr.Name)
 			}
-			return nil, r.problem(DiagTypeArity, PhaseResolution, expr.Span, "", "%s accepts exactly one type argument", expr.Name)
+			return nil, r.problem(DiagTypeArity, PhaseResolution, aritySpan, "", "%s accepts exactly one type argument", expr.Name)
 		}
 		args := make([]*TypeRecord, len(expr.Args))
 		for i, arg := range expr.Args { var err error; args[i], err = r.resolveTypeExpr(arg, self); if err != nil { return nil, err } }
-		if expr.Name == "optional" && effectiveOptional(args[0]) { return nil, r.problem(DiagInvalidOptional, PhaseValidation, expr.Span, "", "optional cannot contain optional") }
+		if expr.Name == "optional" && effectiveOptional(args[0]) {
+			span := expr.Span
+			if len(expr.Args) > 0 && expr.Args[0] != nil {
+				span = closingSpan(expr.Args[0].Span)
+			}
+			return nil, r.problem(DiagInvalidOptional, PhaseValidation, span, "", "optional cannot contain optional")
+		}
 		return compositeType(TypeKind(expr.Name), args), nil
 	}
 	name := expr.Name
@@ -392,6 +439,22 @@ func joinTypeIdentities(types []*TypeRecord) string { parts := make([]string, le
 func typeString(typ *TypeRecord) string { if typ == nil { return "" }; if typ.Name != "" { return typ.Name }; return typ.Identity }
 func branchSpan(expr *ast.TypeExpr) lexer.Span { if expr == nil { return lexer.Span{} }; return expr.Span }
 func firstNonEmpty(a, b string) string { if a != "" { return a }; return b }
+
+func closingSpan(span lexer.Span) lexer.Span {
+	if span.End > span.Start {
+		return lexer.Span{Start: span.End - 1, End: span.End}
+	}
+	return span
+}
+
+func firstNonEmptySpan(spans ...lexer.Span) lexer.Span {
+	for _, span := range spans {
+		if !span.Empty() {
+			return span
+		}
+	}
+	return lexer.Span{}
+}
 
 func (r *resolver) validateUnionShape(typ *TypeRecord, span lexer.Span) error {
 	if typ == nil { return nil }

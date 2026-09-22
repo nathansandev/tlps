@@ -28,7 +28,6 @@ func (r *resolver) resolveValue(node *ast.Value, expected *TypeRecord, path stri
 		setValuePaths(copy, path)
 		if copy.Reference == "" { copy.Reference = node.Name }
 		if copy.ReferenceTarget == nil { copy.ReferenceTarget = target }
-		copy.Origin = "const reference"
 		if r.current != nil { r.current.Dependencies = appendUnique(r.current.Dependencies, node.Name) }
 		if expected != nil { if err := r.validateValue(copy, expected, path); err != nil { return nil, err } }
 		return copy, nil
@@ -42,25 +41,44 @@ func (r *resolver) resolveValue(node *ast.Value, expected *TypeRecord, path stri
 		v.Category, v.Bool = CategoryBool, node.Bool
 	case ast.ValueString:
 		if node.CookErr != "" {
-			span := node.CookErrSpan
+			span := node.Span
 			if span.Empty() {
-				span = node.Span
+				span = node.CookErrSpan
 			}
 			return nil, r.problem(DiagMalformed, PhaseSyntax, span, path, node.CookErr)
 		}
 		if len([]byte(node.Cooked)) > r.limits.MaxStringBytes { return nil, r.problem(DiagLimit, PhaseBudget, node.Span, path, "string length exceeds configured limit") }
 		v.Category, v.String, v.RawString = CategoryString, node.Cooked, node.Raw
 	case ast.ValueNumber:
-		if !validNumberLexeme(node.Raw) { return nil, r.problem(DiagNumericRange, PhaseValidation, node.Span, path, "invalid number literal %q", node.Raw) }
+		if !validNumberLexeme(node.Raw) { return nil, r.problem(DiagMalformed, PhaseSyntax, node.Span, path, "invalid number literal %q", node.Raw) }
 		if len(strings.ReplaceAll(node.Raw, "_", "")) > r.limits.MaxNumberDigits { return nil, r.problem(DiagLimit, PhaseBudget, node.Span, path, "number digit limit exceeded") }
 		v.Category, v.RawNumber = CategoryNumber, node.Raw
 	case ast.ValueArray:
-		if len(node.Elements) > r.limits.MaxArrayEntries { return nil, r.problem(DiagLimit, PhaseBudget, node.Span, path, "array entry limit exceeded") }
+		if len(node.Elements) > r.limits.MaxArrayEntries {
+			span := node.Span
+			if overflow := node.Elements[r.limits.MaxArrayEntries]; overflow != nil && !overflow.Span.Empty() {
+				span = overflow.Span
+			}
+			return nil, r.problem(DiagLimit, PhaseBudget, span, path, "array entry limit exceeded")
+		}
 		if r.totalArrayEntries+len(node.Elements) > r.limits.MaxTotalArrayEntries { return nil, r.problem(DiagLimit, PhaseBudget, node.Span, path, "total array entry limit exceeded") }
 		r.totalArrayEntries += len(node.Elements)
 		v.Category, v.Children = CategoryArray, make([]*Value, 0, len(node.Elements))
 		childExpected := arrayElement(expected)
-		for i, child := range node.Elements { value, err := r.resolveValue(child, childExpected, fmt.Sprintf("%s/%d", path, i)); if err != nil { return nil, err }; v.Children = append(v.Children, value) }
+		for i, child := range node.Elements {
+			value, err := r.resolveValue(child, childExpected, fmt.Sprintf("%s/%d", path, i))
+			if err != nil {
+				// Element failures during typed resolve never reach validateValue's
+				// container repositioning. Type-mismatch only is moved to the array
+				// literal opening bracket (shared fixture); other kinds keep the
+				// child span (numeric-range, unknown-name, unknown-field, ...).
+				// Return a fresh DiagnosticsError snapshot: problem() copies
+				// diagnostics before this parent-span adjustment.
+				r.repositionLast(node.Span)
+				return nil, r.err()
+			}
+			v.Children = append(v.Children, value)
+		}
 	case ast.ValueObject:
 		v.Category = CategoryObject
 		if err := r.resolveEntries(v, node.Entries, mapElement(expected), path); err != nil { return nil, err }
@@ -76,7 +94,17 @@ func (r *resolver) resolveValue(node *ast.Value, expected *TypeRecord, path stri
 }
 
 func (r *resolver) resolveEntries(out *Value, entries []*ast.Entry, element *TypeRecord, path string) error {
-	if len(entries) > r.limits.MaxMapEntries { return r.problem(DiagLimit, PhaseBudget, out.Span, path, "maximum object entry count exceeded") }
+	if len(entries) > r.limits.MaxMapEntries {
+		span := out.Span
+		if overflow := entries[r.limits.MaxMapEntries]; overflow != nil {
+			if overflow.Value != nil && !overflow.Value.Span.Empty() {
+				span = overflow.Value.Span
+			} else if !overflow.Span.Empty() {
+				span = overflow.Span
+			}
+		}
+		return r.problem(DiagLimit, PhaseBudget, span, path, "maximum object entry count exceeded")
+	}
 	if r.totalMapEntries+len(entries) > r.limits.MaxTotalMapEntries { return r.problem(DiagLimit, PhaseBudget, out.Span, path, "total map entry limit exceeded") }
 	r.totalMapEntries += len(entries)
 	out.Entries = make([]*Entry, 0, len(entries))
@@ -88,7 +116,12 @@ func (r *resolver) resolveEntries(out *Value, entries []*ast.Entry, element *Typ
 		if len([]byte(source.Key)) > r.limits.MaxStringBytes { return r.problem(DiagLimit, PhaseBudget, source.KeySpan, path, "object key length exceeds configured limit") }
 		if _, exists := out.QuotedKeys[source.Key]; exists || contains(out.Keys, source.Key) { return r.problem(DiagDuplicateKey, PhaseValidation, source.KeySpan, path, "duplicate object key %q", source.Key) }
 		childPath := path + "/" + pathSegment(source.Key)
-		value, err := r.resolveValue(source.Value, element, childPath); if err != nil { return err }
+		value, err := r.resolveValue(source.Value, element, childPath)
+		if err != nil {
+			// Fresh snapshot after optional type-mismatch container reposition.
+			r.repositionLast(out.Span)
+			return r.err()
+		}
 		out.Keys = append(out.Keys, source.Key)
 		out.QuotedKeys[source.Key], out.KeySpans[source.Key] = source.KeyQuoted, source.KeySpan
 		out.Entries = append(out.Entries, &Entry{Key: source.Key, RawKey: source.KeyRaw, CookedKey: source.KeyCooked, Quoted: source.KeyQuoted, Span: source.Span, KeySpan: source.KeySpan, Value: value, State: StateExplicit})
@@ -131,6 +164,7 @@ func (r *resolver) resolveStructValue(node *ast.Value, expected *TypeRecord, pat
 		if field != nil { value.State = StateExplicit }
 		if index := entryIndex(v.Entries, source.Key); index >= 0 { v.Entries[index] = &Entry{Key: source.Key, RawKey: source.KeyRaw, CookedKey: source.KeyCooked, Quoted: source.KeyQuoted, Span: source.Span, KeySpan: source.KeySpan, Value: value, State: StateExplicit} } else { v.Keys = append(v.Keys, source.Key); v.Entries = append(v.Entries, &Entry{Key: source.Key, RawKey: source.KeyRaw, CookedKey: source.KeyCooked, Quoted: source.KeyQuoted, Span: source.Span, KeySpan: source.KeySpan, Value: value, State: StateExplicit}) }
 		v.SuppliedFields[source.Key] = true
+		delete(v.DefaultFields, source.Key)
 		v.QuotedKeys[source.Key], v.KeySpans[source.Key] = source.KeyQuoted, source.KeySpan
 	}
 	for _, field := range def.Fields {
@@ -205,14 +239,30 @@ func (r *resolver) validateValue(v *Value, expected *TypeRecord, path string) er
 	case TypeArray:
 		if v.Category != CategoryArray { return r.typeMismatch(v, expected, path) }
 		if v.Type != nil && v.Type.Kind == TypeArray && v.Type.Mixed && len(base.Args) == 1 && base.Args[0].Kind != TypeAny { return r.problem(DiagTypeMismatch, PhaseValidation, v.Span, path, "mixed array cannot be narrowed to %s", typeString(expected)) }
-		for _, child := range v.Children { if err := r.validateValue(child, base.Args[0], child.Path); err != nil { return err } }
+		for _, child := range v.Children {
+			if err := r.validateValue(child, base.Args[0], child.Path); err != nil {
+				// Fresh snapshot after optional type-mismatch container reposition.
+				r.repositionLast(v.Span)
+				return r.err()
+			}
+		}
 	case TypeMap:
 		if v.Category != CategoryObject || v.StructName != "" { return r.typeMismatch(v, expected, path) }
 		if v.Type != nil && v.Type.Kind == TypeMap && v.Type.Mixed && base.Args[0].Kind != TypeAny { return r.problem(DiagTypeMismatch, PhaseValidation, v.Span, path, "mixed map cannot be narrowed to %s", typeString(expected)) }
-		for _, entry := range v.Entries { if err := r.validateValue(entry.Value, base.Args[0], entry.Value.Path); err != nil { return err } }
+		for _, entry := range v.Entries {
+			if err := r.validateValue(entry.Value, base.Args[0], entry.Value.Path); err != nil {
+				r.repositionLast(v.Span)
+				return r.err()
+			}
+		}
 	case TypeTuple:
 		if v.Category != CategoryArray || len(v.Children) != len(base.Args) { return r.typeMismatch(v, expected, path) }
-		for i, child := range v.Children { if err := r.validateValue(child, base.Args[i], child.Path); err != nil { return err } }
+		for i, child := range v.Children {
+			if err := r.validateValue(child, base.Args[i], child.Path); err != nil {
+				r.repositionLast(v.Span)
+				return r.err()
+			}
+		}
 	case TypeOptional:
 		return r.validateValue(v, base.Args[0], path)
 	case TypeStruct:
@@ -267,7 +317,16 @@ func (r *resolver) validateUnion(v *Value, expected *TypeRecord, path string) er
 		if stripped && candidate.name != discriminator { continue }
 		r.unionWork++; if r.unionWork > r.limits.MaxUnionWork { return r.problem(DiagLimit, PhaseBudget, v.Span, path, "union work limit exceeded") }
 		copy := cloneValue(v); if stripped { removeDiscriminator(copy) }
-		if err := r.validateValue(copy, candidate.typ, path); err != nil { if stripped || inherited != nil { selected = err }; continue }
+		// Speculative branch checks must not retain diagnostics from rejected
+		// candidates. Only the final union outcome is reported.
+		diagMark := len(r.result.Diagnostics)
+		if err := r.validateValue(copy, candidate.typ, path); err != nil {
+			r.result.Diagnostics = r.result.Diagnostics[:diagMark]
+			if stripped || inherited != nil {
+				selected = err
+			}
+			continue
+		}
 		matches, matched = append(matches, candidate), copy
 	}
 	if (stripped || inherited != nil) && len(matches) == 0 { if selected != nil { return r.problem(DiagDiscriminatorMismatch, PhaseValidation, v.Span, path, "discriminator %q does not match its value", discriminator) }; return r.problem(DiagUnknownDiscriminator, PhaseValidation, v.Span, path, "unknown union discriminator branch %q", discriminator) }

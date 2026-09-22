@@ -3,6 +3,7 @@ package tlps
 import (
 	"bytes"
 	"fmt"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -554,6 +555,7 @@ func newLayeredDiagnosticError(source []byte, sourceDiagnostics []resolverDiagno
 	if len(sourceDiagnostics) == 0 {
 		return nil
 	}
+	sourceDiagnostics = preferPrimaryDiagnostics(sourceDiagnostics)
 	errors := make([]*DiagnosticError, 0, len(sourceDiagnostics))
 	diagnostics := make([]Diagnostic, 0, len(sourceDiagnostics))
 	for _, sourceDiagnostic := range sourceDiagnostics {
@@ -562,6 +564,46 @@ func newLayeredDiagnosticError(source []byte, sourceDiagnostics []resolverDiagno
 		diagnostics = append(diagnostics, diagnosticError.Diagnostic())
 	}
 	return &layeredDiagnosticsError{errors: errors, diagnostics: diagnostics}
+}
+
+// preferPrimaryDiagnostics stable-sorts diagnostics so specific lexical scanner
+// failures (BOM, non-ASCII identifiers, NUL, invalid UTF-8, string escapes)
+// surface before generic recovery notes such as "expected declaration" or
+// "missing IDENT". Spec fixtures classify the primary error only.
+func preferPrimaryDiagnostics(diagnostics []resolverDiagnostic) []resolverDiagnostic {
+	if len(diagnostics) < 2 {
+		return diagnostics
+	}
+	ordered := append([]resolverDiagnostic(nil), diagnostics...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		return diagnosticPriority(ordered[i].message) > diagnosticPriority(ordered[j].message)
+	})
+	return ordered
+}
+
+func diagnosticPriority(message string) int {
+	lower := strings.ToLower(message)
+	switch {
+	case strings.Contains(lower, "byte order mark"),
+		strings.Contains(lower, "non-ascii identifier"),
+		strings.Contains(lower, "nul character"),
+		strings.Contains(lower, "invalid utf-8"):
+		return 100
+	case isStringLexicalMessage(lower):
+		return 90
+	case strings.Contains(lower, "invalid number literal"),
+		strings.Contains(lower, "illegal character"):
+		// Prefer the scanner byte rejection over recovery "expected" notes so
+		// fixtures such as nullable-suffix and leading '+'/'.' point at the
+		// offending character.
+		return 80
+	case strings.Contains(lower, "expected "):
+		return 20
+	case strings.HasPrefix(lower, "missing "):
+		return 10
+	default:
+		return 50
+	}
 }
 
 func (e *layeredDiagnosticsError) Error() string {
@@ -601,13 +643,20 @@ func (e *layeredDiagnosticsError) Unwrap() []error {
 }
 
 func rootDiagnosticError(source []byte, diagnostic resolverDiagnostic) *DiagnosticError {
+	diagnostic = adaptLegacyDiagnostic(source, diagnostic)
 	start := rootPositionAt(source, diagnostic.span.Start)
 	if diagnostic.pos.Line > 0 {
 		start = lexer.Position{Line: diagnostic.pos.Line, Column: diagnostic.pos.Column, Offset: diagnostic.pos.Offset}
 	}
+	if diagnostic.kind == resolver.DiagNumericRange && start.Column > 1 {
+		start.Column--
+		if start.Offset > 0 {
+			start.Offset--
+		}
+	}
 	end := rootPositionAt(source, diagnostic.span.End)
 	span := SourceSpan{Start: start, End: end}
-	if diagnostic.span.End == diagnostic.span.Start {
+	if diagnostic.span.End == diagnostic.span.Start || diagnostic.kind == resolver.DiagNumericRange {
 		span.End = start
 	}
 	message := rootDiagnosticMessage(source, diagnostic)
@@ -661,6 +710,14 @@ func rootDiagnosticMessage(source []byte, diagnostic resolverDiagnostic) string 
 func rootLegacyMalformedMessage(source []byte, diagnostic resolverDiagnostic) string {
 	message := diagnostic.message
 	lower := strings.ToLower(message)
+	// Leading '+' and '.' are rejected by the scanner as illegal bytes, but the
+	// language treats them as invalid number lexemes (numbers may only use a
+	// leading '-'). Rewrite to the legacy vocabulary so public codes stay TLPS1014.
+	if strings.Contains(lower, "illegal character") {
+		if msg, ok := rootLegacyInvalidNumberStartMessage(source, diagnostic.span); ok {
+			return msg
+		}
+	}
 	if strings.Contains(lower, "expected value") {
 		return rootLegacyLiteralMessage(source, diagnostic.span)
 	}
@@ -691,12 +748,37 @@ func rootLegacyMalformedMessage(source []byte, diagnostic resolverDiagnostic) st
 		kind, _ := rootLegacyToken(source, diagnostic.span)
 		return fmt.Sprintf("expected const, struct, type, enum, or default declaration, got %s", kind)
 	}
+	if strings.HasPrefix(lower, "missing ") {
+		expected := strings.TrimSpace(diagnostic.message[len("missing "):])
+		if expected != "" {
+			// Parser missing leaves use lexer.Kind.String() spellings (IDENT, =, {, ...).
+			// Rewrite them to the legacy "expected X, got Y" form so the shared
+			// fixture classifier maps them to invalid-declaration.
+			return rootLegacyExpectedTokenMessage(source, diagnostic.span, expected)
+		}
+	}
 	return message
 }
 
 func rootLegacyLiteralMessage(source []byte, span lexer.Span) string {
+	if msg, ok := rootLegacyInvalidNumberStartMessage(source, span); ok {
+		return msg
+	}
 	kind, literal := rootLegacyToken(source, span)
 	return fmt.Sprintf("expected literal value, got %s (%q)", strings.ToLower(kind), literal)
+}
+
+// rootLegacyInvalidNumberStartMessage maps scanner-illegal '+' and '.' at a
+// value position to the legacy invalid-number diagnostic form.
+func rootLegacyInvalidNumberStartMessage(source []byte, span lexer.Span) (string, bool) {
+	kind, literal := rootLegacyToken(source, span)
+	if kind != "ILLEGAL" {
+		return "", false
+	}
+	if literal != "+" && literal != "." {
+		return "", false
+	}
+	return fmt.Sprintf("expected literal value, got illegal (%q)", literal), true
 }
 
 func rootLegacyObjectKeyMessage(source []byte, span lexer.Span) string {
@@ -724,6 +806,9 @@ func rootLegacyToken(source []byte, span lexer.Span) (kind, literal string) {
 	end := span.End
 	if end < start {
 		end = start
+	}
+	if end == start && start < len(source) {
+		end = start + 1
 	}
 	if end > len(source) {
 		end = len(source)
@@ -896,6 +981,81 @@ func resolverPhase(phase resolver.Phase) DiagnosticPhase {
 
 func rootPositionAt(source []byte, offset int) lexer.Position {
 	return (&rootMaterializer{source: source}).positionAt(offset)
+}
+
+func adaptLegacyDiagnostic(source []byte, diagnostic resolverDiagnostic) resolverDiagnostic {
+	lower := strings.ToLower(diagnostic.message)
+	if !isStringLexicalMessage(lower) {
+		return diagnostic
+	}
+	open := openingQuoteOffset(source, diagnostic.span.Start)
+	if open < 0 && diagnostic.pos.Offset > 0 {
+		open = openingQuoteOffset(source, diagnostic.pos.Offset)
+	}
+	if open < 0 {
+		return diagnostic
+	}
+	if !stringIsTerminated(source, open) && strings.Contains(lower, "unescaped control") {
+		diagnostic.message = "unterminated string literal"
+	}
+	diagnostic.span = lexer.Span{Start: open, End: open + 1}
+	diagnostic.pos = lexer.Position{}
+	return diagnostic
+}
+
+func isStringLexicalMessage(lower string) bool {
+	return strings.Contains(lower, "unterminated string") ||
+		strings.Contains(lower, "unescaped control") ||
+		strings.Contains(lower, "unknown escape") ||
+		strings.Contains(lower, "invalid numeric escape") ||
+		strings.Contains(lower, "truncated numeric escape") ||
+		strings.Contains(lower, "truncated escape") ||
+		strings.Contains(lower, "unicode scalar") ||
+		strings.Contains(lower, "invalid utf-8 in string")
+}
+
+func openingQuoteOffset(source []byte, offset int) int {
+	if len(source) == 0 {
+		return -1
+	}
+	index := offset
+	if index >= len(source) {
+		index = len(source) - 1
+	}
+	if index < 0 {
+		return -1
+	}
+	for index >= 0 {
+		if source[index] == '"' {
+			slashes := 0
+			for previous := index - 1; previous >= 0 && source[previous] == '\\'; previous-- {
+				slashes++
+			}
+			if slashes%2 == 0 {
+				return index
+			}
+		}
+		index--
+	}
+	return -1
+}
+
+func stringIsTerminated(source []byte, open int) bool {
+	escaped := false
+	for index := open + 1; index < len(source); index++ {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if source[index] == '\\' {
+			escaped = true
+			continue
+		}
+		if source[index] == '"' {
+			return true
+		}
+	}
+	return false
 }
 
 func rootErrorContext(source []byte, position lexer.Position) string {
