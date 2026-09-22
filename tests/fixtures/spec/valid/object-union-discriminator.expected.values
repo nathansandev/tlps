@@ -1,0 +1,10 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":["value"],"default":null}
+schema	/types/Strings	{"kind":"alias","name":"Strings","underlying":"map<string>","identity":"alias:Strings"}
+schema	/types/Numbers	{"kind":"alias","name":"Numbers","underlying":"map<number>","identity":"alias:Numbers"}
+schema	/types/Value	{"kind":"union","name":"Value","branches":["Strings","Numbers"],"identity":"union:Value","contract_version":"v0.4.0","discriminator_required":true,"discriminator_key":"$type","branch_labels":["Strings","Numbers"]}
+declaration	/declarations/0	{"index":0,"kind":"type","name":"Strings","declared_type":"map<string>","inferred_type":"Strings","dependencies":[]}
+declaration	/declarations/1	{"index":1,"kind":"type","name":"Numbers","declared_type":"map<number>","inferred_type":"Numbers","dependencies":[]}
+declaration	/declarations/2	{"index":2,"kind":"type","name":"Value","declared_type":"Strings | Numbers","inferred_type":"Value","dependencies":["Strings","Numbers"]}
+declaration	/declarations/3	{"index":3,"kind":"const","name":"value","declared_type":"Value","inferred_type":"Value","dependencies":[],"value_path":"/values/value"}
+value	/values/value	{"category":"object","type":"Value","declared_type":"Value","keys":["name"],"dynamic_type":"Strings","union_branch":"alias:Strings","selected_branch":"Strings","union_path":["Strings"],"discriminator":"Strings","contract_version":"v0.4.0","discriminator_key":"$type","discriminator_position":{"line":5,"column":5,"offset":115}}
+value	/values/value/name	{"category":"string","type":"string","value":"edge"}

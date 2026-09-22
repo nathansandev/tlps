@@ -1,9 +1,64 @@
 package tlps
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
+
+func TestDiagnosticCodeAndPhaseRemainStructured(t *testing.T) {
+	err := &DiagnosticError{
+		msg:      "rendered wording may change",
+		code:     CodeUnknownReference,
+		phase:    PhaseResolution,
+		cause:    ErrUnknownReference,
+		severity: SeverityError,
+	}
+	diagnostic, ok := DiagnosticOf(err)
+	if !ok || diagnostic.Code != CodeUnknownReference || diagnostic.Phase != PhaseResolution {
+		t.Fatalf("diagnostic = %#v, want structured code and phase", diagnostic)
+	}
+	if !errors.Is(err, ErrUnknownReference) || !errors.Is(diagnostic.Cause, ErrUnknownReference) {
+		t.Fatal("matching cause was not preserved")
+	}
+	if diagnostic.IsTruncation() {
+		t.Fatal("ordinary diagnostic reported truncation")
+	}
+}
+
+func TestDiagnosticCodeNumericParsing(t *testing.T) {
+	if got := CodeDiagnosticTruncated.Numeric(); got != 9001 {
+		t.Fatalf("numeric code = %d, want 9001", got)
+	}
+	if got := DiagnosticCode("TLPS").Numeric(); got != 0 {
+		t.Fatalf("short code numeric = %d, want 0", got)
+	}
+	if got := DiagnosticCode("X9001").Numeric(); got != 0 {
+		t.Fatalf("unprefixed code numeric = %d, want 0", got)
+	}
+}
+
+func TestDiagnosticsDefensivelyExposeRelatedOriginData(t *testing.T) {
+	err := &DiagnosticError{
+		msg:      "failure",
+		code:     CodeSyntax,
+		phase:    PhaseSyntax,
+		origin:   "parser",
+		related:  []RelatedSpan{{Label: "first"}},
+		severity: SeverityError,
+	}
+	first := Diagnostics(err)
+	if len(first) != 1 || first[0].Origin != "parser" || len(first[0].RelatedSpans) != 1 {
+		t.Fatalf("diagnostic exposure = %#v", first)
+	}
+	first[0].Origin = "changed"
+	first[0].Related[0].Label = "changed"
+	first[0].RelatedSpans[0].Label = "changed"
+	second := Diagnostics(err)
+	if second[0].Origin != "parser" || second[0].Related[0].Label != "first" || second[0].RelatedSpans[0].Label != "first" {
+		t.Fatalf("diagnostic exposure was mutable: %#v", second)
+	}
+}
 
 func TestErrorContextFormatting(t *testing.T) {
 	tests := []struct {

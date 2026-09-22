@@ -9,27 +9,194 @@ import (
 	"github.com/nathansandev/tlps/go/lexer"
 )
 
+type valueStats struct {
+	nodes           int
+	depth           int
+	arrayEntries    int
+	mapEntries      int
+	maxArrayEntries int
+	maxMapEntries   int
+	keyBytes        int64
+	maxKeyBytes     int64
+}
+
+func measureValue(value *Value) valueStats {
+	if value == nil {
+		return valueStats{}
+	}
+	result := valueStats{nodes: 1, depth: 1}
+	mergeValueStats := func(child valueStats, depth int) {
+		result.nodes = saturatedAdd(result.nodes, child.nodes)
+		if depth+child.depth > result.depth {
+			result.depth = depth + child.depth
+		}
+		result.arrayEntries = saturatedAdd(result.arrayEntries, child.arrayEntries)
+		result.mapEntries = saturatedAdd(result.mapEntries, child.mapEntries)
+		if child.maxArrayEntries > result.maxArrayEntries {
+			result.maxArrayEntries = child.maxArrayEntries
+		}
+		if child.maxMapEntries > result.maxMapEntries {
+			result.maxMapEntries = child.maxMapEntries
+		}
+		result.keyBytes = saturatedAddInt64(result.keyBytes, child.keyBytes)
+		if child.maxKeyBytes > result.maxKeyBytes {
+			result.maxKeyBytes = child.maxKeyBytes
+		}
+	}
+	if len(value.Children) != 0 {
+		result.arrayEntries = saturatedAdd(result.arrayEntries, len(value.Children))
+		if len(value.Children) > result.maxArrayEntries {
+			result.maxArrayEntries = len(value.Children)
+		}
+	}
+	for _, child := range value.Children {
+		mergeValueStats(measureValue(child), 1)
+	}
+	if len(value.Entries) != 0 {
+		result.mapEntries = saturatedAdd(result.mapEntries, len(value.Entries))
+		if len(value.Entries) > result.maxMapEntries {
+			result.maxMapEntries = len(value.Entries)
+		}
+		var objectKeyBytes int64
+		for _, entry := range value.Entries {
+			if entry == nil {
+				continue
+			}
+			keyLength := int64(len([]byte(entry.Key)))
+			result.keyBytes = saturatedAddInt64(result.keyBytes, keyLength)
+			objectKeyBytes = saturatedAddInt64(objectKeyBytes, keyLength)
+			if keyLength > result.maxKeyBytes {
+				result.maxKeyBytes = keyLength
+			}
+			mergeValueStats(measureValue(entry.Value), 1)
+		}
+		if objectKeyBytes > result.maxKeyBytes {
+			result.maxKeyBytes = objectKeyBytes
+		}
+	}
+	var defaultKeyBytes int64
+	for key, child := range value.DefaultFields {
+		keyLength := int64(len([]byte(key)))
+		result.keyBytes = saturatedAddInt64(result.keyBytes, keyLength)
+		defaultKeyBytes = saturatedAddInt64(defaultKeyBytes, keyLength)
+		if keyLength > result.maxKeyBytes {
+			result.maxKeyBytes = keyLength
+		}
+		mergeValueStats(measureValue(child), 1)
+	}
+	if defaultKeyBytes > result.maxKeyBytes {
+		result.maxKeyBytes = defaultKeyBytes
+	}
+	return result
+}
+
+func saturatedAdd(left, right int) int {
+	maxInt := int(^uint(0) >> 1)
+	if right > maxInt-left {
+		return maxInt
+	}
+	return left + right
+}
+
+func saturatedAddInt64(left, right int64) int64 {
+	maxInt64 := int64(^uint64(0) >> 1)
+	if right > maxInt64-left {
+		return maxInt64
+	}
+	return left + right
+}
+
+func (r *resolver) ensureValueNodes(pos lexer.Span, path string, count int) error {
+	if count > r.limits.MaxValueNodes-r.valueCount {
+		return r.problem(DiagLimit, PhaseResolution, pos, path, "value node limit exceeded")
+	}
+	return nil
+}
+
+func (r *resolver) cloneValueBudgeted(value *Value, span lexer.Span, path string) (*Value, error) {
+	return r.cloneValueBudgetedAtDepth(value, span, path, 0)
+}
+
+func (r *resolver) cloneValueBudgetedChild(value *Value, span lexer.Span, path string) (*Value, error) {
+	return r.cloneValueBudgetedAtDepth(value, span, path, 1)
+}
+
+func (r *resolver) cloneValueBudgetedAtDepth(value *Value, span lexer.Span, path string, depthOffset int) (*Value, error) {
+	stats := measureValue(value)
+	if stats.nodes > r.limits.MaxValueNodes-r.valueCount {
+		return nil, r.problem(DiagLimit, PhaseResolution, span, path, "value node limit exceeded")
+	}
+	if stats.depth > 0 && stats.depth-1+depthOffset > r.limits.MaxDepth-r.depth {
+		return nil, r.problem(DiagLimit, PhaseResolution, span, path, "maximum value depth exceeded")
+	}
+	if stats.maxArrayEntries > r.limits.MaxArrayEntries || stats.maxMapEntries > r.limits.MaxMapEntries {
+		return nil, r.problem(DiagLimit, PhaseResolution, span, path, "collection entry limit exceeded")
+	}
+	if stats.arrayEntries > r.limits.MaxTotalArrayEntries-r.totalArrayEntries {
+		return nil, r.problem(DiagLimit, PhaseResolution, span, path, "total array entry limit exceeded")
+	}
+	if stats.mapEntries > r.limits.MaxTotalMapEntries-r.totalMapEntries {
+		return nil, r.problem(DiagLimit, PhaseResolution, span, path, "total map entry limit exceeded")
+	}
+	if stats.maxKeyBytes > r.limits.MaxKeyBytes {
+		return nil, r.problem(DiagLimit, PhaseResolution, span, path, "object key byte limit exceeded")
+	}
+	r.valueCount += stats.nodes
+	r.totalArrayEntries += stats.arrayEntries
+	r.totalMapEntries += stats.mapEntries
+	return cloneValue(value), nil
+}
+
+func (r *resolver) chargeExpandedValidation(value *Value) error {
+	if value == nil {
+		return nil
+	}
+	r.validation++
+	if r.validation > r.limits.MaxValidationWork {
+		return r.problem(DiagValidationLimit, PhaseValidation, value.Span, value.Path, "validation work limit exceeded")
+	}
+	for _, child := range value.Children {
+		if err := r.chargeExpandedValidation(child); err != nil {
+			return err
+		}
+	}
+	for _, entry := range value.Entries {
+		if entry != nil {
+			if err := r.chargeExpandedValidation(entry.Value); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (r *resolver) resolveValue(node *ast.Value, expected *TypeRecord, path string) (*Value, error) {
 	if node == nil { return nil, r.problem(DiagMalformed, PhaseSyntax, lexer.Span{}, path, "missing value") }
 	if node.Err != "" || node.Kind == ast.ValueError { return nil, r.problem(DiagMalformed, PhaseSyntax, node.Span, path, firstNonEmpty(node.Err, "malformed value")) }
 	r.valueCount++
-	if r.valueCount > r.limits.MaxValueNodes { return nil, r.problem(DiagLimit, PhaseBudget, node.Span, path, "value node limit exceeded") }
+	if r.valueCount > r.limits.MaxValueNodes { return nil, r.problem(DiagLimit, PhaseResolution, node.Span, path, "value node limit exceeded") }
 	r.depth++
-	if r.depth > r.limits.MaxDepth { r.depth--; return nil, r.problem(DiagLimit, PhaseBudget, node.Span, path, "maximum value depth exceeded") }
+	if r.depth > r.limits.MaxDepth { r.depth--; return nil, r.problem(DiagLimit, PhaseResolution, node.Span, path, "maximum value depth exceeded") }
 	defer func() { r.depth-- }()
 
 	if node.Kind == ast.ValueRef {
 		target, ok := r.values[node.Name]
 		if !ok { return nil, r.problem(DiagUnknownName, PhaseResolution, node.NameSpan, path, "reference %q must refer to an earlier const", node.Name) }
 		r.refWork++
-		if r.refWork > r.limits.MaxConstReferenceWork { return nil, r.problem(DiagLimit, PhaseBudget, node.NameSpan, path, "constant reference work limit exceeded") }
-		copy := cloneValue(target)
+		if r.refWork > r.limits.MaxConstReferenceWork { return nil, r.problem(DiagReferenceLimit, PhaseResolution, node.NameSpan, path, "constant reference work limit exceeded") }
+		copy, err := r.cloneValueBudgeted(target, node.Span, path)
+		if err != nil {
+			return nil, err
+		}
 		copy.Span, copy.Pos = node.Span, r.position(node.Span.Start)
 		setValuePaths(copy, path)
 		if copy.Reference == "" { copy.Reference = node.Name }
 		if copy.ReferenceTarget == nil { copy.ReferenceTarget = target }
 		if r.current != nil { r.current.Dependencies = appendUnique(r.current.Dependencies, node.Name) }
 		if expected != nil { if err := r.validateValue(copy, expected, path); err != nil { return nil, err } }
+		if expected == nil {
+			if err := r.chargeExpandedValidation(copy); err != nil { return nil, err }
+		}
 		return copy, nil
 	}
 
@@ -47,11 +214,11 @@ func (r *resolver) resolveValue(node *ast.Value, expected *TypeRecord, path stri
 			}
 			return nil, r.problem(DiagMalformed, PhaseSyntax, span, path, node.CookErr)
 		}
-		if len([]byte(node.Cooked)) > r.limits.MaxStringBytes { return nil, r.problem(DiagLimit, PhaseBudget, node.Span, path, "string length exceeds configured limit") }
+		if len([]byte(node.Cooked)) > r.limits.MaxStringBytes { return nil, r.problem(DiagLimit, PhaseResolution, node.Span, path, "string length exceeds configured limit") }
 		v.Category, v.String, v.RawString = CategoryString, node.Cooked, node.Raw
 	case ast.ValueNumber:
-		if !validNumberLexeme(node.Raw) { return nil, r.problem(DiagMalformed, PhaseSyntax, node.Span, path, "invalid number literal %q", node.Raw) }
-		if len(strings.ReplaceAll(node.Raw, "_", "")) > r.limits.MaxNumberDigits { return nil, r.problem(DiagLimit, PhaseBudget, node.Span, path, "number digit limit exceeded") }
+		if !validNumberLexeme(node.Raw) { return nil, r.problem(DiagInvalidNumber, PhaseSyntax, node.Span, path, "invalid number literal %q", node.Raw) }
+		if numberLimitError(node.Raw, r.limits) != nil { return nil, r.problem(DiagLimit, PhaseSyntax, node.Span, path, "number digit or exponent limit exceeded") }
 		v.Category, v.RawNumber = CategoryNumber, node.Raw
 	case ast.ValueArray:
 		if len(node.Elements) > r.limits.MaxArrayEntries {
@@ -59,9 +226,9 @@ func (r *resolver) resolveValue(node *ast.Value, expected *TypeRecord, path stri
 			if overflow := node.Elements[r.limits.MaxArrayEntries]; overflow != nil && !overflow.Span.Empty() {
 				span = overflow.Span
 			}
-			return nil, r.problem(DiagLimit, PhaseBudget, span, path, "array entry limit exceeded")
+			return nil, r.problem(DiagLimit, PhaseResolution, span, path, "array entry limit exceeded")
 		}
-		if r.totalArrayEntries+len(node.Elements) > r.limits.MaxTotalArrayEntries { return nil, r.problem(DiagLimit, PhaseBudget, node.Span, path, "total array entry limit exceeded") }
+		if r.totalArrayEntries+len(node.Elements) > r.limits.MaxTotalArrayEntries { return nil, r.problem(DiagLimit, PhaseResolution, node.Span, path, "total array entry limit exceeded") }
 		r.totalArrayEntries += len(node.Elements)
 		v.Category, v.Children = CategoryArray, make([]*Value, 0, len(node.Elements))
 		childExpected := arrayElement(expected)
@@ -103,9 +270,23 @@ func (r *resolver) resolveEntries(out *Value, entries []*ast.Entry, element *Typ
 				span = overflow.Span
 			}
 		}
-		return r.problem(DiagLimit, PhaseBudget, span, path, "maximum object entry count exceeded")
+		return r.problem(DiagLimit, PhaseResolution, span, path, "maximum object entry count exceeded")
 	}
-	if r.totalMapEntries+len(entries) > r.limits.MaxTotalMapEntries { return r.problem(DiagLimit, PhaseBudget, out.Span, path, "total map entry limit exceeded") }
+	if r.totalMapEntries+len(entries) > r.limits.MaxTotalMapEntries { return r.problem(DiagLimit, PhaseResolution, out.Span, path, "total map entry limit exceeded") }
+	var keyBytes int64
+	for _, source := range entries {
+		if source == nil || source.Err != "" || source.Kind == ast.EntryError {
+			continue
+		}
+		keyLength := int64(len([]byte(source.Key)))
+		if keyLength > int64(r.limits.MaxStringBytes) {
+			return r.problem(DiagLimit, PhaseResolution, source.KeySpan, path, "object key length exceeds configured limit")
+		}
+		if keyBytes > r.limits.MaxKeyBytes-keyLength {
+			return r.problem(DiagLimit, PhaseResolution, source.KeySpan, path, "object key byte limit exceeded")
+		}
+		keyBytes += keyLength
+	}
 	r.totalMapEntries += len(entries)
 	out.Entries = make([]*Entry, 0, len(entries))
 	out.Keys = make([]string, 0, len(entries))
@@ -113,8 +294,8 @@ func (r *resolver) resolveEntries(out *Value, entries []*ast.Entry, element *Typ
 	out.KeySpans = make(map[string]lexer.Span, len(entries))
 	for _, source := range entries {
 		if source == nil || source.Err != "" || source.Kind == ast.EntryError { return r.problem(DiagMalformed, PhaseSyntax, entrySpan(source), path, "malformed object entry") }
-		if len([]byte(source.Key)) > r.limits.MaxStringBytes { return r.problem(DiagLimit, PhaseBudget, source.KeySpan, path, "object key length exceeds configured limit") }
-		if _, exists := out.QuotedKeys[source.Key]; exists || contains(out.Keys, source.Key) { return r.problem(DiagDuplicateKey, PhaseValidation, source.KeySpan, path, "duplicate object key %q", source.Key) }
+		if len([]byte(source.Key)) > r.limits.MaxStringBytes { return r.problem(DiagLimit, PhaseResolution, source.KeySpan, path, "object key length exceeds configured limit") }
+		if _, exists := out.QuotedKeys[source.Key]; exists || contains(out.Keys, source.Key) { return r.problem(DiagDuplicateKey, PhaseValidation, source.KeySpan, path+"/"+pathSegment(source.Key), "duplicate object key %q", source.Key) }
 		childPath := path + "/" + pathSegment(source.Key)
 		value, err := r.resolveValue(source.Value, element, childPath)
 		if err != nil {
@@ -135,25 +316,91 @@ func (r *resolver) resolveStructValue(node *ast.Value, expected *TypeRecord, pat
 	def := typ.Struct
 	state := StateExplicit
 	if node.Forced { state = StateForced }
+	entryCount := 0
+	for _, field := range def.Fields {
+		if field.Default != nil {
+			entryCount++
+		}
+	}
+	for _, source := range node.Entries {
+		if source == nil {
+			continue
+		}
+		alreadyDefault := false
+		for _, field := range def.Fields {
+			if field.Default != nil && field.Name == source.Key {
+				alreadyDefault = true
+				break
+			}
+		}
+		if !alreadyDefault {
+			entryCount++
+		}
+	}
+	if entryCount > r.limits.MaxMapEntries {
+		return nil, r.problem(DiagLimit, PhaseResolution, node.Span, path, "maximum object entry count exceeded")
+	}
+	if entryCount > r.limits.MaxTotalMapEntries-r.totalMapEntries {
+		return nil, r.problem(DiagLimit, PhaseResolution, node.Span, path, "total map entry limit exceeded")
+	}
+	var keyBytes int64
+	for _, field := range def.Fields {
+		if field.Default == nil {
+			continue
+		}
+		length := int64(len([]byte(field.Name)))
+		if length > int64(r.limits.MaxStringBytes) || keyBytes > r.limits.MaxKeyBytes-length {
+			return nil, r.problem(DiagLimit, PhaseResolution, field.NameSpan, path+"/"+pathSegment(field.Name), "object key byte limit exceeded")
+		}
+		keyBytes += length
+	}
+	for _, source := range node.Entries {
+		if source == nil {
+			continue
+		}
+		alreadyDefault := false
+		for _, field := range def.Fields {
+			if field.Default != nil && field.Name == source.Key {
+				alreadyDefault = true
+				break
+			}
+		}
+		if alreadyDefault {
+			continue
+		}
+		length := int64(len([]byte(source.Key)))
+		if length > int64(r.limits.MaxStringBytes) || keyBytes > r.limits.MaxKeyBytes-length {
+			return nil, r.problem(DiagLimit, PhaseResolution, source.KeySpan, path+"/"+pathSegment(source.Key), "object key byte limit exceeded")
+		}
+		keyBytes += length
+	}
+	r.totalMapEntries += entryCount
 	v := &Value{Category: CategoryObject, Span: node.Span, Pos: r.position(node.Span.Start), StructName: node.StructName, Forced: node.Forced, Origin: "struct instantiation", Path: path, State: state, SuppliedFields: make(map[string]bool), DefaultFields: make(map[string]*Value)}
 	for _, field := range def.Fields {
 		if field.Default == nil { continue }
-		value := cloneValue(field.Default)
+		value, err := r.cloneValueBudgetedChild(field.Default, field.Span, path+"/"+pathSegment(field.Name))
+		if err != nil { return nil, err }
+		if expected == nil && field.Type != nil {
+			if err := r.validateValue(value, field.Type, path+"/"+pathSegment(field.Name)); err != nil {
+				return nil, err
+			}
+		}
 		value.State = StateDefault
 		v.DefaultFields[field.Name] = value
 		v.Entries = append(v.Entries, &Entry{Key: field.Name, KeySpan: field.NameSpan, Span: field.Span, Value: value, State: StateDefault})
 		v.Keys = append(v.Keys, field.Name)
 	}
-	if len(v.Entries) > r.limits.MaxMapEntries { return nil, r.problem(DiagLimit, PhaseBudget, node.Span, path, "maximum object entry count exceeded") }
+	if len(v.Entries) > r.limits.MaxMapEntries { return nil, r.problem(DiagLimit, PhaseResolution, node.Span, path, "maximum object entry count exceeded") }
 	v.QuotedKeys, v.KeySpans = make(map[string]bool), make(map[string]lexer.Span)
 	for _, entry := range v.Entries { v.KeySpans[entry.Key], v.QuotedKeys[entry.Key] = entry.KeySpan, entry.Quoted }
 	seen := make(map[string]lexer.Span)
 	for _, source := range node.Entries {
 		if source == nil || source.Err != "" || source.Kind == ast.EntryError { return nil, r.problem(DiagMalformed, PhaseSyntax, entrySpan(source), path, "malformed struct entry") }
-		if prior, exists := seen[source.Key]; exists { d := r.newDiagnostic(DiagDuplicateField, PhaseValidation, source.KeySpan, path, "duplicate field %q in struct %q", source.Key, node.StructName); r.addRelated(d, prior, "first field"); return nil, r.err() }
+		if len([]byte(source.Key)) > r.limits.MaxStringBytes { return nil, r.problem(DiagLimit, PhaseResolution, source.KeySpan, path+"/"+pathSegment(source.Key), "object key length exceeds configured limit") }
+		if prior, exists := seen[source.Key]; exists { d := r.newDiagnostic(DiagDuplicateField, PhaseValidation, source.KeySpan, path+"/"+pathSegment(source.Key), "duplicate field %q in struct %q", source.Key, node.StructName); r.addRelated(d, prior, "first field"); return nil, r.err() }
 		seen[source.Key] = source.KeySpan
 		field := findField(def, source.Key)
-		if field == nil && !node.Forced { return nil, r.problem(DiagUnknownField, PhaseValidation, source.KeySpan, path, "field %q not defined in struct %q", source.Key, node.StructName) }
+		if field == nil && !node.Forced { return nil, r.problem(DiagUnknownField, PhaseValidation, source.KeySpan, path+"/"+pathSegment(source.Key), "field %q not defined in struct %q", source.Key, node.StructName) }
 		var fieldType *TypeRecord
 		if field != nil { fieldType = field.Type }
 		value, err := r.resolveValue(source.Value, fieldType, path+"/"+pathSegment(source.Key)); if err != nil { return nil, err }
@@ -168,7 +415,7 @@ func (r *resolver) resolveStructValue(node *ast.Value, expected *TypeRecord, pat
 		v.QuotedKeys[source.Key], v.KeySpans[source.Key] = source.KeyQuoted, source.KeySpan
 	}
 	for _, field := range def.Fields {
-		if field.Required && !v.SuppliedFields[field.Name] { return nil, r.problem(DiagMissingField, PhaseValidation, node.Span, path, "missing required field %q in struct %s", field.Name, node.StructName) }
+		if field.Required && !v.SuppliedFields[field.Name] { return nil, r.problem(DiagMissingField, PhaseValidation, node.Span, path+"/"+pathSegment(field.Name), "missing required field %q in struct %s", field.Name, node.StructName) }
 		if field.Optional && !v.SuppliedFields[field.Name] && field.Default == nil { v.AbsentFields = append(v.AbsentFields, field.Name) }
 	}
 	v.Type, v.DynamicType = typ, typ
@@ -217,7 +464,7 @@ func sameType(a, b *TypeRecord) bool { return a != nil && b != nil && a.Identity
 func (r *resolver) validateValue(v *Value, expected *TypeRecord, path string) error {
 	if v == nil || expected == nil { return nil }
 	r.validation++
-	if r.validation > r.limits.MaxValidationWork { return r.problem(DiagLimit, PhaseBudget, v.Span, path, "validation work limit exceeded") }
+	if r.validation > r.limits.MaxValidationWork { return r.problem(DiagValidationLimit, PhaseValidation, v.Span, path, "validation work limit exceeded") }
 	base := unwrapAlias(expected)
 	if expected.Kind == TypeAlias { if err := r.validateValue(v, expected.Underlying, path); err != nil { return err }; v.DeclaredType, v.Type = expected, expected; return nil }
 	if base.Kind == TypeAny {
@@ -269,7 +516,7 @@ func (r *resolver) validateValue(v *Value, expected *TypeRecord, path string) er
 		if v.Category != CategoryObject || v.StructName != base.Name { return r.typeMismatch(v, expected, path) }
 		for _, entry := range v.Entries {
 			field := findField(base.Struct, entry.Key)
-			if field == nil && !v.Forced { return r.problem(DiagUnknownField, PhaseValidation, entry.KeySpan, path, "field %q is not defined in struct %s", entry.Key, base.Name) }
+			if field == nil && !v.Forced { return r.problem(DiagUnknownField, PhaseValidation, entry.KeySpan, entry.Value.Path, "field %q is not defined in struct %s", entry.Key, base.Name) }
 			if field != nil {
 				if err := r.validateValue(entry.Value, field.Type, entry.Value.Path); err != nil { return err }
 				if !field.ExplicitType {
@@ -279,7 +526,15 @@ func (r *resolver) validateValue(v *Value, expected *TypeRecord, path string) er
 		}
 	case TypeEnum:
 		if err := r.validateValue(v, base.Underlying, path); err != nil { return err }
-		matched := false; for _, member := range base.Enum.Members { if equalValues(v, member.Value) { matched, v.EnumName, v.EnumMember = true, base.Name, member.Name; break } }; if !matched { return r.problem(DiagTypeMismatch, PhaseValidation, v.Span, path, "value is not a declared member of enum %s", base.Name) }
+		matched := false
+		for _, member := range base.Enum.Members {
+			equal, compareErr := equalValuesWithLimits(v, member.Value, r.limits)
+			if compareErr != nil {
+				return r.problem(DiagLimit, PhaseValidation, v.Span, path, "number comparison limit exceeded")
+			}
+			if equal { matched, v.EnumName, v.EnumMember = true, base.Name, member.Name; break }
+		}
+		if !matched { return r.problem(DiagTypeMismatch, PhaseValidation, v.Span, path, "value is not a declared member of enum %s", base.Name) }
 	}
 	v.DeclaredType, v.Type = expected, expected
 	if v.DynamicType == nil { v.DynamicType = expected }
@@ -303,25 +558,63 @@ func candidates(typ *TypeRecord) []unionCandidate {
 	return result
 }
 
+func candidateCount(typ *TypeRecord) int {
+	if typ == nil {
+		return 0
+	}
+	if typ.Kind == TypeAlias && typ.Underlying != nil && typ.Underlying.Kind == TypeUnion {
+		return candidateCount(typ.Underlying)
+	}
+	if typ.Kind == TypeUnion {
+		count := 0
+		for _, branch := range typ.Branches {
+			count = saturatedAdd(count, candidateCount(branch))
+		}
+		return count
+	}
+	return 1
+}
+
 func (r *resolver) validateUnion(v *Value, expected *TypeRecord, path string) error {
 	cs := candidates(expected); if len(cs) == 0 { return r.problem(DiagUnionNoMatch, PhaseValidation, v.Span, path, "union %s has no branches", typeString(expected)) }
 	var discriminator string; var discPos lexer.Position; stripped := false
 	var inherited *unionCandidate
-	if expected.RequiresDiscriminator && v.Category == CategoryObject {
+	if requiresDiscriminator(expected) && v.Category == CategoryObject {
 		if contains(v.Keys, "$type") { if len(v.Keys) == 0 || v.Keys[0] != "$type" || !v.QuotedKeys["$type"] { return r.problem(DiagInvalidDiscriminator, PhaseValidation, v.Span, path, "discriminated object union requires quoted \"$type\" as its first key") }; discriminator = entryValue(v, "$type").String; discPos = r.position(v.KeySpans["$type"].Start); if entryValue(v, "$type").Category != CategoryString { return r.problem(DiagInvalidDiscriminator, PhaseValidation, v.KeySpans["$type"], path, "union discriminator must be a string") }; stripped = true
 		} else { identity := ""; if v.UnionBranch != "" { identity = v.UnionBranch } else if v.Type != nil { identity = v.Type.Identity }; for i := range cs { if cs[i].typ.Identity == identity { candidate := cs[i]; inherited = &candidate; discriminator, discPos = candidate.name, v.Pos; break } }; if inherited == nil { return r.problem(DiagInvalidDiscriminator, PhaseValidation, v.Span, path, "discriminated object union requires \"$type\" as its first key") } }
+	}
+	attempts := candidateCount(expected)
+	if stripped || inherited != nil {
+		attempts = 1
+	}
+	if attempts > r.limits.MaxUnionWork-r.unionWork {
+		return r.problem(DiagUnionLimit, PhaseValidation, v.Span, path, "union work limit exceeded")
 	}
 	matches := make([]unionCandidate, 0, 1); var matched *Value; var selected error
 	for _, candidate := range cs {
 		if inherited != nil && candidate.typ.Identity != inherited.typ.Identity { continue }
 		if stripped && candidate.name != discriminator { continue }
-		r.unionWork++; if r.unionWork > r.limits.MaxUnionWork { return r.problem(DiagLimit, PhaseBudget, v.Span, path, "union work limit exceeded") }
-		copy := cloneValue(v); if stripped { removeDiscriminator(copy) }
+		r.unionWork++; if r.unionWork > r.limits.MaxUnionWork { return r.problem(DiagUnionLimit, PhaseValidation, v.Span, path, "union work limit exceeded") }
 		// Speculative branch checks must not retain diagnostics from rejected
 		// candidates. Only the final union outcome is reported.
 		diagMark := len(r.result.Diagnostics)
+		copy, err := r.cloneValueBudgeted(v, v.Span, path)
+		if err != nil {
+			return err
+		}
+		if stripped { removeDiscriminator(copy) }
 		if err := r.validateValue(copy, candidate.typ, path); err != nil {
+			budgetFailure := false
+			for _, diagnostic := range r.result.Diagnostics[diagMark:] {
+				if diagnostic.Kind == DiagLimit || diagnostic.Kind == DiagValidationLimit || diagnostic.Kind == DiagUnionLimit || diagnostic.Kind == DiagReferenceLimit || diagnostic.Kind == DiagTypeDepthLimit {
+					budgetFailure = true
+					break
+				}
+			}
 			r.result.Diagnostics = r.result.Diagnostics[:diagMark]
+			if budgetFailure {
+				return err
+			}
 			if stripped || inherited != nil {
 				selected = err
 			}
@@ -345,13 +638,58 @@ func removeDiscriminator(v *Value) {
 	v.Type, v.DeclaredType, v.DynamicType = nil, nil, nil
 }
 
-func equalValues(a, b *Value) bool {
-	if a == nil || b == nil { return a == b }
-	if a.Category != b.Category { return false }
-	switch a.Category { case CategoryNull: return true; case CategoryBool: return a.Bool == b.Bool; case CategoryString: return a.String == b.String; case CategoryNumber: return numberLexeme(a.RawNumber).equal(numberLexeme(b.RawNumber)) }
-	if a.Category == CategoryArray { if len(a.Children) != len(b.Children) { return false }; for i := range a.Children { if !equalValues(a.Children[i], b.Children[i]) { return false } }; return true }
-	if a.Category == CategoryObject { if len(a.Entries) != len(b.Entries) { return false }; for _, entry := range a.Entries { if !equalValues(entry.Value, entryValue(b, entry.Key)) { return false } }; return true }
-	return false
+func equalValuesWithLimits(a, b *Value, limits Limits) (bool, error) {
+	if a == nil || b == nil {
+		return a == b, nil
+	}
+	if a.Category != b.Category {
+		return false, nil
+	}
+	switch a.Category {
+	case CategoryNull:
+		return true, nil
+	case CategoryBool:
+		return a.Bool == b.Bool, nil
+	case CategoryString:
+		return a.String == b.String, nil
+	case CategoryNumber:
+		left, leftErr := decimalPartsForWithLimits(a.RawNumber, limits)
+		right, rightErr := decimalPartsForWithLimits(b.RawNumber, limits)
+		if leftErr != nil {
+			return false, leftErr
+		}
+		if rightErr != nil {
+			return false, rightErr
+		}
+		if left.digits == "0" || right.digits == "0" {
+			return left.digits == "0" && right.digits == "0", nil
+		}
+		return left.negative == right.negative && left.digits == right.digits && left.scale.Cmp(right.scale) == 0, nil
+	case CategoryArray:
+		if len(a.Children) != len(b.Children) {
+			return false, nil
+		}
+		for i := range a.Children {
+			equal, err := equalValuesWithLimits(a.Children[i], b.Children[i], limits)
+			if err != nil || !equal {
+				return equal, err
+			}
+		}
+		return true, nil
+	case CategoryObject:
+		if len(a.Entries) != len(b.Entries) {
+			return false, nil
+		}
+		for _, entry := range a.Entries {
+			equal, err := equalValuesWithLimits(entry.Value, entryValue(b, entry.Key), limits)
+			if err != nil || !equal {
+				return equal, err
+			}
+		}
+		return true, nil
+	default:
+		return false, nil
+	}
 }
 
 func cloneValue(v *Value) *Value {
@@ -386,4 +724,24 @@ func setValuePaths(value *Value, path string) {
 }
 
 func appendUnique(values []string, value string) []string { for _, current := range values { if current == value { return values } }; return append(values, value) }
-func pathSegment(value string) string { if value == "" { return "_" }; return strings.ReplaceAll(strings.ReplaceAll(value, "~", "~0"), "/", "~1") }
+func pathSegment(value string) string {
+	if value == "" {
+		return "_"
+	}
+	var escaped strings.Builder
+	for _, r := range value {
+		switch r {
+		case '~':
+			escaped.WriteString("~0")
+		case '/':
+			escaped.WriteString("~1")
+		default:
+			if r < 0x20 {
+				fmt.Fprintf(&escaped, "\\u%04x", r)
+			} else {
+				escaped.WriteRune(r)
+			}
+		}
+	}
+	return escaped.String()
+}

@@ -113,11 +113,26 @@ func (b *outputBuffer) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
-func (b *outputBuffer) WriteString(s string) (int, error) { return b.Write([]byte(s)) }
+func (b *outputBuffer) WriteString(s string) (int, error) {
+	if b.err != nil {
+		return 0, b.err
+	}
+	if b.max >= 0 && int64(b.buf.Len()) > b.max-int64(len(s)) {
+		b.err = outputLimitDiagnostic()
+		return 0, b.err
+	}
+	return b.buf.WriteString(s)
+}
 
 func (b *outputBuffer) WriteByte(value byte) error {
-	_, err := b.Write([]byte{value})
-	return err
+	if b.err != nil {
+		return b.err
+	}
+	if b.max >= 0 && int64(b.buf.Len()) >= b.max {
+		b.err = outputLimitDiagnostic()
+		return b.err
+	}
+	return b.buf.WriteByte(value)
 }
 
 func (b *outputBuffer) Bytes() []byte { return b.buf.Bytes() }
@@ -222,21 +237,21 @@ func MarshalWithLimits(v any, limits Limits) ([]byte, error) {
 
 	if rv.Kind() == reflect.Pointer {
 		if rv.IsNil() {
-			return nil, &InvalidMarshalError{Type: reflect.TypeOf(v)}
+			return nil, encodingDiagnostic(&InvalidMarshalError{Type: reflect.TypeOf(v)})
 		}
 		rv = rv.Elem()
 	}
 
 	if !rv.IsValid() {
-		return nil, &InvalidMarshalError{Type: reflect.TypeOf(v)}
+		return nil, encodingDiagnostic(&InvalidMarshalError{Type: reflect.TypeOf(v)})
 	}
 
 	buf := newOutputBuffer(limits.MaxOutputBytes)
 	if err := marshalTopLevel(rv, buf, newMarshalStateWithLimits(limits)); err != nil {
-		return nil, err
+		return nil, encodingDiagnostic(err)
 	}
 	if err := buf.Err(); err != nil {
-		return nil, err
+		return nil, encodingDiagnostic(err)
 	}
 
 	return append([]byte(nil), buf.Bytes()...), nil
@@ -255,28 +270,32 @@ func MarshalIndentWithLimits(v any, prefix, indent string, limits Limits) ([]byt
 	if err != nil {
 		return nil, err
 	}
-	result := reindent(data, prefix, indent)
 	limits = normalizeLimits(limits)
-	if int64(len(result)) > limits.MaxOutputBytes {
-		return nil, outputLimitDiagnostic()
+	result, err := reindentWithLimit(data, prefix, indent, limits.MaxOutputBytes)
+	if err != nil {
+		return nil, err
 	}
 	return result, nil
 }
 
 // Marshal returns the canonical encoding of the complete document root.
 func (d *Document) Marshal() ([]byte, error) {
-	return d.marshalDocument()
+	data, err := d.marshalDocument()
+	return data, encodingDiagnostic(err)
 }
 
 // MarshalIndent returns the canonical encoding of the complete document root.
 func (d *Document) MarshalIndent(prefix, indent string) ([]byte, error) {
+	if d == nil {
+		return nil, &InvalidMarshalError{}
+	}
 	data, err := d.marshalDocumentWithLimits(d.limits)
 	if err != nil {
-		return nil, err
+		return nil, encodingDiagnostic(err)
 	}
-	result := reindent(data, prefix, indent)
-	if d != nil && int64(len(result)) > normalizeLimits(d.limits).MaxOutputBytes {
-		return nil, outputLimitDiagnostic()
+	result, err := reindentWithLimit(data, prefix, indent, normalizeLimits(d.limits).MaxOutputBytes)
+	if err != nil {
+		return nil, encodingDiagnostic(err)
 	}
 	return result, nil
 }
@@ -288,13 +307,17 @@ func (d *Document) MarshalIndent(prefix, indent string) ([]byte, error) {
 // marshalDocument writes the complete parsed document in canonical TLPS
 // syntax, preserving declaration order and retained schema information.
 func (d *Document) marshalDocument() ([]byte, error) {
+	if d == nil {
+		return nil, &InvalidMarshalError{}
+	}
 	return d.marshalDocumentWithLimits(d.limits)
 }
 
 // MarshalWithLimits returns the canonical document encoding with explicit
 // output and traversal limits.
 func (d *Document) MarshalWithLimits(limits Limits) ([]byte, error) {
-	return d.marshalDocumentWithLimits(limits)
+	data, err := d.marshalDocumentWithLimits(limits)
+	return data, encodingDiagnostic(err)
 }
 
 func (d *Document) marshalDocumentWithLimits(limits Limits) ([]byte, error) {
@@ -302,6 +325,9 @@ func (d *Document) marshalDocumentWithLimits(limits Limits) ([]byte, error) {
 		return nil, &InvalidMarshalError{}
 	}
 	effectiveLimits := normalizeLimits(limits)
+	if err := preflightDocument(d.declarations, effectiveLimits); err != nil {
+		return nil, err
+	}
 	buf := newOutputBuffer(effectiveLimits.MaxOutputBytes)
 	budget := newTraversalBudget(effectiveLimits)
 	for _, declaration := range d.declarations {
@@ -320,7 +346,7 @@ func (d *Document) marshalDocumentWithLimits(limits Limits) ([]byte, error) {
 			if declaration.refPos != (lexer.Position{}) && len(declaration.dependencies) == 1 {
 				buf.WriteString(declaration.dependencies[0])
 			} else {
-				if err := writeValueRecordAt(buf, declaration.value, 0); err != nil {
+				if err := writeValueRecordAt(buf, declaration.value, 0, effectiveLimits); err != nil {
 					return nil, err
 				}
 			}
@@ -335,7 +361,7 @@ func (d *Document) marshalDocumentWithLimits(limits Limits) ([]byte, error) {
 					}
 				}
 			}
-			if err := writeStructDeclaration(buf, declaration.structDef); err != nil {
+			if err := writeStructDeclaration(buf, declaration.structDef, effectiveLimits); err != nil {
 				return nil, err
 			}
 		case DeclarationEnum:
@@ -344,7 +370,7 @@ func (d *Document) marshalDocumentWithLimits(limits Limits) ([]byte, error) {
 					return nil, fmt.Errorf("tlps: %w", err)
 				}
 			}
-			if err := writeEnumDeclaration(buf, declaration.enum); err != nil {
+			if err := writeEnumDeclaration(buf, declaration.enum, effectiveLimits); err != nil {
 				return nil, err
 			}
 		case DeclarationDefault:
@@ -360,6 +386,115 @@ func (d *Document) marshalDocumentWithLimits(limits Limits) ([]byte, error) {
 	return append([]byte(nil), buf.Bytes()...), nil
 }
 
+func preflightDocument(declarations []*Declaration, limits Limits) error {
+	if len(declarations) > limits.MaxDeclarations {
+		return encodingLimit("declaration limit exceeded")
+	}
+	typeNodes := 0
+	typeDepth := 0
+	totalStructFields := 0
+	totalEnumMembers := 0
+	totalUnionBranches := 0
+	for _, declaration := range declarations {
+		if declaration == nil {
+			continue
+		}
+		if len([]byte(declaration.name)) > limits.MaxIdentifierBytes {
+			return encodingLimit("identifier length exceeds configured limit")
+		}
+		switch declaration.kind {
+		case DeclarationConst:
+			if err := preflightTypeDescription(declaration.declaredType, limits, &typeNodes, &typeDepth, &totalUnionBranches, 1); err != nil {
+				return err
+			}
+		case DeclarationType:
+			if err := preflightTypeDescription(declaration.declaredType, limits, &typeNodes, &typeDepth, &totalUnionBranches, 1); err != nil {
+				return err
+			}
+		case DeclarationStruct:
+			if declaration.structDef == nil {
+				continue
+			}
+			fieldCount := len(declaration.structDef.fields)
+			if fieldCount > limits.MaxStructFields {
+				return encodingLimit("struct field limit exceeded")
+			}
+			if fieldCount > limits.MaxTotalStructFields-totalStructFields {
+				return encodingLimit("total struct field limit exceeded")
+			}
+			totalStructFields += fieldCount
+			var fieldKeyBytes int64
+			for _, name := range declaration.structDef.fields {
+				length := int64(len([]byte(name)))
+				if len([]byte(name)) > limits.MaxIdentifierBytes || len([]byte(name)) > limits.MaxStringBytes || fieldKeyBytes > limits.MaxKeyBytes-length {
+					return encodingLimit("object key length exceeds configured limit")
+				}
+				fieldKeyBytes += length
+				field := declaration.structDef.fieldDefs[name]
+				if field != nil {
+					if err := preflightTypeDescription(field.typ, limits, &typeNodes, &typeDepth, &totalUnionBranches, 1); err != nil {
+						return err
+					}
+				}
+			}
+		case DeclarationEnum:
+			if declaration.enum == nil {
+				continue
+			}
+			memberCount := len(declaration.enum.members)
+			if memberCount > limits.MaxEnumMembers {
+				return encodingLimit("enum member limit exceeded")
+			}
+			if memberCount > limits.MaxTotalEnumMembers-totalEnumMembers {
+				return encodingLimit("total enum member limit exceeded")
+			}
+			totalEnumMembers += memberCount
+			if err := preflightTypeDescription(declaration.enum.underlying, limits, &typeNodes, &typeDepth, &totalUnionBranches, 1); err != nil {
+				return err
+			}
+			for _, member := range declaration.enum.members {
+				if len([]byte(member.name)) > limits.MaxIdentifierBytes {
+					return encodingLimit("identifier length exceeds configured limit")
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func preflightTypeDescription(typ *Type, limits Limits, nodes, maxDepth, totalUnionBranches *int, depth int) error {
+	if typ == nil {
+		return nil
+	}
+	if depth > limits.MaxTypeDepth {
+		return encodingLimit("maximum type expression depth exceeded")
+	}
+	(*nodes)++
+	if *nodes > limits.MaxTypeNodes {
+		return encodingLimit("type node limit exceeded")
+	}
+	if typ.kind == TypeUnion && typ.name == "" {
+		if len(typ.branches) > limits.MaxUnionBranches {
+			return encodingLimit("union branch limit exceeded")
+		}
+		if len(typ.branches) > limits.MaxTotalUnionBranches-(*totalUnionBranches) {
+			return encodingLimit("total union branch limit exceeded")
+		}
+		*totalUnionBranches += len(typ.branches)
+		for _, branch := range typ.branches {
+			if err := preflightTypeDescription(branch, limits, nodes, maxDepth, totalUnionBranches, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	for _, arg := range typ.args {
+		if err := preflightTypeDescription(arg, limits, nodes, maxDepth, totalUnionBranches, depth+1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func checkCanonicalValue(value *valueRecord, budget *traversalBudget) error {
 	if value == nil {
 		return nil
@@ -368,7 +503,18 @@ func checkCanonicalValue(value *valueRecord, budget *traversalBudget) error {
 		return err
 	}
 	defer budget.leave()
+	if value.kind == valueString && len([]byte(value.stringVal)) > budget.limits.MaxStringBytes {
+		return encodingLimit("string length exceeds configured limit")
+	}
+	if value.kind == valueNumber {
+		if err := numberLimitError(string(value.numberVal), budget.limits); err != nil {
+			return encodingLimit("number digit or exponent limit exceeded")
+		}
+	}
 	if value.kind == valueArray {
+		if err := budget.chargeArray(value.pos, len(value.array), PhaseEncoding); err != nil {
+			return err
+		}
 		for _, child := range value.array {
 			if err := checkCanonicalValue(child, budget); err != nil {
 				return err
@@ -376,6 +522,12 @@ func checkCanonicalValue(value *valueRecord, budget *traversalBudget) error {
 		}
 	}
 	if value.kind == valueObject {
+		if err := budget.chargeKeys(value.pos, value.objectKeys, PhaseEncoding); err != nil {
+			return err
+		}
+		if err := budget.chargeMap(value.pos, len(value.objectKeys), PhaseEncoding); err != nil {
+			return err
+		}
 		for _, key := range value.objectKeys {
 			if err := checkCanonicalValue(value.object[key], budget); err != nil {
 				return err
@@ -385,7 +537,25 @@ func checkCanonicalValue(value *valueRecord, budget *traversalBudget) error {
 	return nil
 }
 
-func writeStructDeclaration(buf *outputBuffer, def *structDefinition) error {
+func encodingLimit(message string) error {
+	return &DiagnosticError{msg: message, code: CodeLimit, phase: PhaseEncoding, origin: "encoder", severity: SeverityError}
+}
+
+func checkStringLimit(value string, limits Limits) error {
+	if len([]byte(value)) > limits.MaxStringBytes {
+		return encodingLimit("string length exceeds configured limit")
+	}
+	return nil
+}
+
+func checkNumberLimit(value string, limits Limits) error {
+	if err := numberLimitError(value, limits); err != nil {
+		return encodingLimit("number digit or exponent limit exceeded")
+	}
+	return nil
+}
+
+func writeStructDeclaration(buf *outputBuffer, def *structDefinition, limits Limits) error {
 	fmt.Fprintf(buf, "struct %s {\n", def.name)
 	for _, name := range def.fields {
 		field := def.fieldDefs[name]
@@ -397,7 +567,7 @@ func writeStructDeclaration(buf *outputBuffer, def *structDefinition) error {
 		}
 		if field.defaultValue != nil {
 			buf.WriteString(" = ")
-			if err := writeValueRecordAt(buf, field.defaultValue, 1); err != nil {
+			if err := writeValueRecordAt(buf, field.defaultValue, 1, limits); err != nil {
 				return err
 			}
 		}
@@ -407,13 +577,13 @@ func writeStructDeclaration(buf *outputBuffer, def *structDefinition) error {
 	return nil
 }
 
-func writeEnumDeclaration(buf *outputBuffer, def *enumDefinition) error {
+func writeEnumDeclaration(buf *outputBuffer, def *enumDefinition, limits Limits) error {
 	fmt.Fprintf(buf, "enum %s: %s {\n", def.name, def.underlying)
 	for _, member := range def.members {
 		buf.WriteString("    ")
 		buf.WriteString(member.name)
 		buf.WriteString(" = ")
-		if err := writeValueRecordAt(buf, member.value, 1); err != nil {
+		if err := writeValueRecordAt(buf, member.value, 1, limits); err != nil {
 			return err
 		}
 		buf.WriteString(";\n")
@@ -424,7 +594,7 @@ func writeEnumDeclaration(buf *outputBuffer, def *enumDefinition) error {
 
 // writeValueRecordAt writes a parsed value using its canonical TLPS
 // representation. Source-position metadata is used only for limit errors.
-func writeValueRecordAt(buf *outputBuffer, value *valueRecord, level int) error {
+func writeValueRecordAt(buf *outputBuffer, value *valueRecord, level int, limits Limits) error {
 	if value == nil {
 		buf.WriteString("null")
 		return nil
@@ -442,7 +612,11 @@ func writeValueRecordAt(buf *outputBuffer, value *valueRecord, level int) error 
 		buf.WriteString(quoted)
 	case valueNumber:
 		if kind := numericKind(value.typ); kind == TypeFloat32 || kind == TypeFloat64 {
-			if value.numberVal.Equal(Number("0")) {
+			equal, err := value.numberVal.EqualWithLimits(Number("0"), limits)
+			if err != nil {
+				return encodingLimit("number comparison limit exceeded")
+			}
+			if equal {
 				buf.WriteString("0")
 				break
 			}
@@ -454,7 +628,7 @@ func writeValueRecordAt(buf *outputBuffer, value *valueRecord, level int) error 
 			if i > 0 {
 				buf.WriteString(", ")
 			}
-			if err := writeValueRecordAt(buf, child, level); err != nil {
+			if err := writeValueRecordAt(buf, child, level, limits); err != nil {
 				return err
 			}
 		}
@@ -478,7 +652,7 @@ func writeValueRecordAt(buf *outputBuffer, value *valueRecord, level int) error 
 				first = false
 				buf.WriteString(formatObjectKey(key))
 				buf.WriteString(" = ")
-				if err := writeValueRecordAt(buf, value.object[key], level); err != nil {
+				if err := writeValueRecordAt(buf, value.object[key], level, limits); err != nil {
 					return err
 				}
 			}
@@ -506,7 +680,7 @@ func writeValueRecordAt(buf *outputBuffer, value *valueRecord, level int) error 
 			}
 			buf.WriteString(formatObjectKey(key))
 			buf.WriteString(": ")
-			if err := writeValueRecordAt(buf, value.object[key], level); err != nil {
+			if err := writeValueRecordAt(buf, value.object[key], level, limits); err != nil {
 				return err
 			}
 		}
@@ -690,23 +864,23 @@ func (e *Encoder) Encode(v any) error {
 	if err != nil {
 		return err
 	}
-	return writeAll(e.w, data)
+	return writerDiagnostic(writeAll(e.w, data))
 }
 
 // EncodeDocument writes a complete parsed document.
 func (e *Encoder) EncodeDocument(doc *Document) error {
 	if doc == nil {
-		return &InvalidMarshalError{}
+		return encodingDiagnostic(&InvalidMarshalError{})
 	}
 	data, err := doc.marshalDocumentWithLimits(e.limits)
 	if err != nil {
-		return err
+		return encodingDiagnostic(err)
 	}
-	data = reindent(data, e.prefix, e.indent)
-	if int64(len(data)) > normalizeLimits(e.limits).MaxOutputBytes {
-		return outputLimitDiagnostic()
+	data, err = reindentWithLimit(data, e.prefix, e.indent, normalizeLimits(e.limits).MaxOutputBytes)
+	if err != nil {
+		return encodingDiagnostic(err)
 	}
-	return writeAll(e.w, data)
+	return writerDiagnostic(writeAll(e.w, data))
 }
 
 func validConstName(name string) bool {
@@ -744,31 +918,57 @@ func validIdentifier(name string) bool {
 }
 
 func reindent(data []byte, prefix, indent string) []byte {
+	result, _ := reindentWithLimit(data, prefix, indent, -1)
+	return result
+}
+
+func reindentWithLimit(data []byte, prefix, indent string, max int64) ([]byte, error) {
 	if prefix == "" && indent == "    " {
-		return data
+		return data, nil
 	}
-	lines := strings.SplitAfter(string(data), "\n")
-	var out bytes.Buffer
-	for _, line := range lines {
-		if line == "" {
-			continue
+	out := newOutputBuffer(max)
+	for start := 0; start < len(data); {
+		end := start + bytes.IndexByte(data[start:], '\n')
+		if end == start-1 {
+			end = len(data)
+		} else {
+			end++
 		}
-		content := strings.TrimSuffix(line, "\n")
-		newline := ""
-		if strings.HasSuffix(line, "\n") {
-			newline = "\n"
+		line := data[start:end]
+		content := line
+		newline := []byte(nil)
+		if len(content) != 0 && content[len(content)-1] == '\n' {
+			content = content[:len(content)-1]
+			newline = []byte{'\n'}
 		}
 		spaces := 0
 		for spaces < len(content) && content[spaces] == ' ' {
 			spaces++
 		}
 		depth := spaces / 4
-		out.WriteString(prefix)
-		out.WriteString(strings.Repeat(indent, depth))
-		out.WriteString(content[spaces:])
-		out.WriteString(newline)
+		if _, err := out.WriteString(prefix); err != nil {
+			return nil, err
+		}
+		for i := 0; i < depth; i++ {
+			if _, err := out.WriteString(indent); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := out.Write(content[spaces:]); err != nil {
+			return nil, err
+		}
+		if _, err := out.Write(newline); err != nil {
+			return nil, err
+		}
+		start = end
+		if end == len(data) {
+			break
+		}
 	}
-	return out.Bytes()
+	if err := out.Err(); err != nil {
+		return nil, err
+	}
+	return append([]byte(nil), out.Bytes()...), nil
 }
 
 func writeAll(w io.Writer, data []byte) error {
@@ -844,13 +1044,13 @@ func newMarshalStateWithLimits(limits Limits) *marshalState {
 
 func (s *marshalState) enterValue() (func(), error) {
 	if err := s.budget.enter(lexer.Position{}, "canonical encoding"); err != nil {
-		return nil, &DiagnosticError{msg: err.Error(), code: CodeLimit, phase: PhaseEncoding, severity: SeverityError}
+		return nil, &DiagnosticError{msg: err.Error(), code: CodeLimit, phase: PhaseEncoding, origin: "encoder", severity: SeverityError}
 	}
 	return s.budget.leave, nil
 }
 
 func marshalCycleDiagnostic() error {
-	return &DiagnosticError{msg: "cannot marshal cyclic value", code: CodeCycle, phase: PhaseEncoding, severity: SeverityError}
+	return &DiagnosticError{msg: "cannot marshal cyclic value", code: CodeCycle, phase: PhaseEncoding, origin: "encoder", severity: SeverityError}
 }
 
 func (s *marshalState) enterReference(rv reflect.Value) (func(), bool) {
@@ -894,6 +1094,10 @@ func marshalTopLevel(rv reflect.Value, buf *outputBuffer, state *marshalState) e
 	switch rv.Kind() {
 	case reflect.Struct:
 		rt := rv.Type()
+		declarations := exportedFieldCount(rt)
+		if declarations > state.limits.MaxDeclarations {
+			return encodingLimit("declaration limit exceeded")
+		}
 		seen := make(map[string]struct{}, rv.NumField())
 		for i := 0; i < rv.NumField(); i++ {
 			field := rt.Field(i)
@@ -917,7 +1121,16 @@ func marshalTopLevel(rv reflect.Value, buf *outputBuffer, state *marshalState) e
 			return fmt.Errorf("tlps: cannot marshal nil map")
 		}
 		if rv.Len() > state.limits.MaxMapEntries {
-			return fmt.Errorf("tlps: maximum object entry count exceeded")
+			return encodingLimit("maximum object entry count exceeded")
+		}
+		if rv.Len() > state.limits.MaxDeclarations {
+			return encodingLimit("declaration limit exceeded")
+		}
+		if err := preflightReflectMapKeys(rv, state, true); err != nil {
+			return err
+		}
+		if err := state.budget.chargeMap(lexer.Position{}, rv.Len(), PhaseEncoding); err != nil {
+			return err
 		}
 		leave, err := state.enterReference(rv)
 		if !err {
@@ -942,7 +1155,20 @@ func marshalTopLevel(rv reflect.Value, buf *outputBuffer, state *marshalState) e
 	return nil
 }
 
+func exportedFieldCount(rt reflect.Type) int {
+	count := 0
+	for i := 0; i < rt.NumField(); i++ {
+		if rt.Field(i).IsExported() {
+			count++
+		}
+	}
+	return count
+}
+
 func writeConst(name string, rv reflect.Value, buf *outputBuffer, state *marshalState) error {
+	if len([]byte(name)) > state.limits.MaxIdentifierBytes {
+		return encodingLimit("identifier length exceeds configured limit")
+	}
 	if !validConstName(name) {
 		return fmt.Errorf("tlps: invalid const name %q", name)
 	}
@@ -1007,12 +1233,18 @@ func writeConst(name string, rv reflect.Value, buf *outputBuffer, state *marshal
 		if !validNumberLexeme(string(number)) {
 			return fmt.Errorf("tlps: invalid Number %q", number)
 		}
+		if err := numberLimitError(string(number), state.limits); err != nil {
+			return encodingLimit("number digit or exponent limit exceeded")
+		}
 		fmt.Fprintf(buf, "const %s = %s;\n", name, number)
 		return nil
 	}
 
 	switch rv.Kind() {
 	case reflect.String:
+		if err := checkStringLimit(rv.String(), state.limits); err != nil {
+			return err
+		}
 		quoted, err := quoteCanonicalString(rv.String())
 		if err != nil {
 			return err
@@ -1020,9 +1252,17 @@ func writeConst(name string, rv reflect.Value, buf *outputBuffer, state *marshal
 		fmt.Fprintf(buf, "const %s = %s;\n", name, quoted)
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		// Integers are marshaled as exact decimal number literals.
-		fmt.Fprintf(buf, "const %s = %d;\n", name, rv.Int())
+		literal := strconv.FormatInt(rv.Int(), 10)
+		if err := checkNumberLimit(literal, state.limits); err != nil {
+			return err
+		}
+		fmt.Fprintf(buf, "const %s = %s;\n", name, literal)
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		fmt.Fprintf(buf, "const %s = %d;\n", name, rv.Uint())
+		literal := strconv.FormatUint(rv.Uint(), 10)
+		if err := checkNumberLimit(literal, state.limits); err != nil {
+			return err
+		}
+		fmt.Fprintf(buf, "const %s = %s;\n", name, literal)
 	case reflect.Float32, reflect.Float64:
 		if math.IsNaN(rv.Float()) || math.IsInf(rv.Float(), 0) {
 			return fmt.Errorf("tlps: cannot marshal non-finite float")
@@ -1031,7 +1271,11 @@ func writeConst(name string, rv reflect.Value, buf *outputBuffer, state *marshal
 		if rv.Kind() == reflect.Float32 {
 			bitSize = 32
 		}
-		fmt.Fprintf(buf, "const %s = %s;\n", name, strconv.FormatFloat(rv.Float(), 'f', -1, bitSize))
+		literal := strconv.FormatFloat(rv.Float(), 'f', -1, bitSize)
+		if err := checkNumberLimit(literal, state.limits); err != nil {
+			return err
+		}
+		fmt.Fprintf(buf, "const %s = %s;\n", name, literal)
 	case reflect.Bool:
 		fmt.Fprintf(buf, "const %s = %t;\n", name, rv.Bool())
 	case reflect.Interface:
@@ -1049,8 +1293,8 @@ func writeConst(name string, rv reflect.Value, buf *outputBuffer, state *marshal
 }
 
 func writeSliceConst(name string, rv reflect.Value, buf *outputBuffer, state *marshalState) error {
-	if rv.Len() > state.limits.MaxArrayEntries {
-		return fmt.Errorf("tlps: array entry limit exceeded")
+	if err := state.budget.chargeArray(lexer.Position{}, rv.Len(), PhaseEncoding); err != nil {
+		return err
 	}
 	leave, ok := state.enterReference(rv)
 	if !ok {
@@ -1133,6 +1377,9 @@ func writeElement(rv reflect.Value, buf *outputBuffer, state *marshalState) erro
 		if !validNumberLexeme(string(number)) {
 			return fmt.Errorf("tlps: invalid Number %q", number)
 		}
+		if err := checkNumberLimit(string(number), state.limits); err != nil {
+			return err
+		}
 		buf.WriteString(string(number))
 		return nil
 	}
@@ -1148,15 +1395,26 @@ func writeElement(rv reflect.Value, buf *outputBuffer, state *marshalState) erro
 
 	switch rv.Kind() {
 	case reflect.String:
+		if err := checkStringLimit(rv.String(), state.limits); err != nil {
+			return err
+		}
 		quoted, err := quoteCanonicalString(rv.String())
 		if err != nil {
 			return err
 		}
 		buf.WriteString(quoted)
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		buf.WriteString(strconv.FormatInt(rv.Int(), 10))
+		literal := strconv.FormatInt(rv.Int(), 10)
+		if err := checkNumberLimit(literal, state.limits); err != nil {
+			return err
+		}
+		buf.WriteString(literal)
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		buf.WriteString(strconv.FormatUint(rv.Uint(), 10))
+		literal := strconv.FormatUint(rv.Uint(), 10)
+		if err := checkNumberLimit(literal, state.limits); err != nil {
+			return err
+		}
+		buf.WriteString(literal)
 	case reflect.Float32, reflect.Float64:
 		if math.IsNaN(rv.Float()) || math.IsInf(rv.Float(), 0) {
 			return fmt.Errorf("tlps: cannot marshal non-finite float")
@@ -1169,12 +1427,16 @@ func writeElement(rv reflect.Value, buf *outputBuffer, state *marshalState) erro
 			buf.WriteString("0")
 			break
 		}
-		buf.WriteString(strconv.FormatFloat(rv.Float(), 'f', -1, bitSize))
+		literal := strconv.FormatFloat(rv.Float(), 'f', -1, bitSize)
+		if err := checkNumberLimit(literal, state.limits); err != nil {
+			return err
+		}
+		buf.WriteString(literal)
 	case reflect.Bool:
 		buf.WriteString(strconv.FormatBool(rv.Bool()))
 	case reflect.Slice:
-		if rv.Len() > state.limits.MaxArrayEntries {
-			return fmt.Errorf("tlps: array entry limit exceeded")
+		if err := state.budget.chargeArray(lexer.Position{}, rv.Len(), PhaseEncoding); err != nil {
+			return err
 		}
 		leave, ok := state.enterReference(rv)
 		if !ok {
@@ -1192,8 +1454,8 @@ func writeElement(rv reflect.Value, buf *outputBuffer, state *marshalState) erro
 		}
 		buf.WriteString("]")
 	case reflect.Array:
-		if rv.Len() > state.limits.MaxArrayEntries {
-			return fmt.Errorf("tlps: array entry limit exceeded")
+		if err := state.budget.chargeArray(lexer.Position{}, rv.Len(), PhaseEncoding); err != nil {
+			return err
 		}
 		buf.WriteString("[")
 		for i := 0; i < rv.Len(); i++ {
@@ -1235,6 +1497,28 @@ func writeInlineStruct(rv reflect.Value, buf *outputBuffer, indent string, state
 
 func writeStructFields(rv reflect.Value, buf *outputBuffer, indent string, state *marshalState) error {
 	rt := rv.Type()
+	fieldCount := exportedFieldCount(rt)
+	if err := state.budget.chargeStructFields(lexer.Position{}, fieldCount, PhaseEncoding); err != nil {
+		return err
+	}
+	if err := state.budget.chargeMap(lexer.Position{}, fieldCount, PhaseEncoding); err != nil {
+		return err
+	}
+	fieldNames := make([]string, 0, fieldCount)
+	for i := 0; i < rt.NumField(); i++ {
+		field := rt.Field(i)
+		if !field.IsExported() {
+			continue
+		}
+		name := fieldTagName(field)
+		if name == "" {
+			name = lowerCamelCase(field.Name)
+		}
+		fieldNames = append(fieldNames, name)
+	}
+	if err := state.budget.chargeKeys(lexer.Position{}, fieldNames, PhaseEncoding); err != nil {
+		return err
+	}
 	first := true
 	seen := make(map[string]struct{}, rv.NumField())
 	for i := 0; i < rv.NumField(); i++ {
@@ -1277,8 +1561,11 @@ func writeMapConst(name string, rv reflect.Value, buf *outputBuffer, indent stri
 		fmt.Fprintf(buf, "const %s = null;\n", name)
 		return nil
 	}
-	if rv.Len() > state.limits.MaxMapEntries {
-		return fmt.Errorf("tlps: maximum object entry count exceeded")
+	if err := preflightReflectMapKeys(rv, state, false); err != nil {
+		return err
+	}
+	if err := state.budget.chargeMap(lexer.Position{}, rv.Len(), PhaseEncoding); err != nil {
+		return err
 	}
 	leave, ok := state.enterReference(rv)
 	if !ok {
@@ -1293,6 +1580,36 @@ func writeMapConst(name string, rv reflect.Value, buf *outputBuffer, indent stri
 	return nil
 }
 
+func preflightReflectMapKeys(rv reflect.Value, state *marshalState, topLevel bool) error {
+	if rv.Len() > state.limits.MaxMapEntries {
+		return encodingLimit("maximum object entry count exceeded")
+	}
+	var keyBytes int64
+	iterator := rv.MapRange()
+	for iterator.Next() {
+		key := iterator.Key()
+		if key.Kind() != reflect.String {
+			return fmt.Errorf("tlps: map keys must be strings")
+		}
+		value := key.String()
+		if !utf8.ValidString(value) {
+			return &DiagnosticError{msg: "cannot encode invalid UTF-8 object key", code: CodeEncoding, phase: PhaseEncoding, severity: SeverityError}
+		}
+		length := int64(len([]byte(value)))
+		if topLevel && length > int64(state.limits.MaxIdentifierBytes) {
+			return encodingLimit("identifier length exceeds configured limit")
+		}
+		if length > int64(state.limits.MaxStringBytes) {
+			return encodingLimit("object key length exceeds configured limit")
+		}
+		if keyBytes > state.limits.MaxKeyBytes-length {
+			return encodingLimit("object key byte limit exceeded")
+		}
+		keyBytes += length
+	}
+	return nil
+}
+
 func writeInlineMap(rv reflect.Value, buf *outputBuffer, indent string, state *marshalState) error {
 	if rv.Type().Key().Kind() != reflect.String {
 		return fmt.Errorf("tlps: map keys must be strings")
@@ -1301,8 +1618,11 @@ func writeInlineMap(rv reflect.Value, buf *outputBuffer, indent string, state *m
 		buf.WriteString("null")
 		return nil
 	}
-	if rv.Len() > state.limits.MaxMapEntries {
-		return fmt.Errorf("tlps: maximum object entry count exceeded")
+	if err := preflightReflectMapKeys(rv, state, false); err != nil {
+		return err
+	}
+	if err := state.budget.chargeMap(lexer.Position{}, rv.Len(), PhaseEncoding); err != nil {
+		return err
 	}
 	leave, ok := state.enterReference(rv)
 	if !ok {
@@ -1318,28 +1638,14 @@ func writeInlineMap(rv reflect.Value, buf *outputBuffer, indent string, state *m
 }
 
 func writeMapFields(rv reflect.Value, buf *outputBuffer, indent string, state *marshalState) error {
-	if rv.Len() > state.limits.MaxMapEntries {
-		return fmt.Errorf("tlps: maximum object entry count exceeded")
+	if err := preflightReflectMapKeys(rv, state, false); err != nil {
+		return err
 	}
 	keys := rv.MapKeys()
-	var keyBytes int64
 	for _, key := range keys {
 		if key.Kind() != reflect.String {
 			return fmt.Errorf("tlps: map keys must be strings")
 		}
-		if !utf8.ValidString(key.String()) {
-			return &DiagnosticError{msg: "cannot encode invalid UTF-8 object key", code: CodeEncoding, phase: PhaseEncoding, severity: SeverityError}
-		}
-		if len([]byte(key.String())) > state.limits.MaxStringBytes {
-			return fmt.Errorf("tlps: object key length exceeds configured limit")
-		}
-		if keyBytes > int64(^uint64(0)>>1)-int64(len([]byte(key.String()))) {
-			return fmt.Errorf("tlps: object key byte limit exceeded")
-		}
-		keyBytes += int64(len([]byte(key.String())))
-	}
-	if keyBytes > state.limits.MaxKeyBytes {
-		return fmt.Errorf("tlps: object key byte limit exceeded")
 	}
 	sort.Slice(keys, func(i, j int) bool { return bytes.Compare([]byte(keys[i].String()), []byte(keys[j].String())) < 0 })
 	first := true

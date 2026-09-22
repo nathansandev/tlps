@@ -530,6 +530,26 @@ func TestBuildParserDiagnosticsMirrored(t *testing.T) {
 	}
 }
 
+func TestBuildDiagnosticLimitRetainsOneTruncationRecord(t *testing.T) {
+	tree := parser.ParseString(`const first = ; const second = ;`)
+	doc, err := BuildWithDiagnosticLimit(tree, 1)
+	if err != nil {
+		t.Fatalf("BuildWithDiagnosticLimit: %v", err)
+	}
+	if len(doc.Diagnostics) != 2 {
+		t.Fatalf("diagnostics = %d, want retained cap plus truncation", len(doc.Diagnostics))
+	}
+	truncations := 0
+	for _, diagnostic := range doc.Diagnostics {
+		if diagnostic.Code == "TLPS9001" {
+			truncations++
+		}
+	}
+	if truncations != 1 || doc.Diagnostics[1].Message != "diagnostic limit reached; further diagnostics suppressed" {
+		t.Fatalf("diagnostics = %#v, want one deterministic truncation record", doc.Diagnostics)
+	}
+}
+
 func TestBuildTypeConstructorsAndUnions(t *testing.T) {
 	src := "const a: array<uint16> = [];\n" +
 		"const b: map<string> = {};\n" +

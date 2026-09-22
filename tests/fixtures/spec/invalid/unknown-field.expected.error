@@ -1,4 +1,11 @@
 category=unknown-field
+code=TLPS2004
+phase=validation
 offset=46
+end_offset=47
 line=2
 column=17
+end_line=2
+end_column=18
+path=/values/p/z
+cause=ErrUnknownField

@@ -177,6 +177,9 @@ type Tree struct {
 type Diagnostic struct {
 	Span    lexer.Span
 	Message string
+	Code    string
+	Phase   string
+	Origin  string
 }
 
 // Reconstruct returns the original source by concatenating non-synthetic leaf

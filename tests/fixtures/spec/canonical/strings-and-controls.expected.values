@@ -1,0 +1,9 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":["text","object"],"default":null}
+declaration	/declarations/0	{"index":0,"kind":"const","name":"text","declared_type":null,"inferred_type":"string","dependencies":[],"value_path":"/values/text"}
+value	/values/text	{"category":"string","type":"string","value":"\u0000\b\f\n\r\t\"\\/\u001f café"}
+declaration	/declarations/1	{"index":1,"kind":"const","name":"object","declared_type":null,"inferred_type":"map<any>","dependencies":[],"value_path":"/values/object"}
+value	/values/object	{"category":"object","type":"map<any>","keys":["default","lib-a","plain","control\u0001"],"mixed":true}
+value	/values/object/default	{"category":"string","type":"string","value":"reserved"}
+value	/values/object/lib-a	{"category":"string","type":"string","value":"ok"}
+value	/values/object/plain	{"category":"number","type":"number","lexeme":"2","canonical":"2"}
+value	/values/object/control\u0001	{"category":"string","type":"string","value":"line\n"}

@@ -1,0 +1,13 @@
+document		{"version":"v0.3.0","root_kind":"object","constants":["text","count"],"default":null}
+schema	/types/Strings	{"kind":"alias","name":"Strings","underlying":"map<string>","identity":"alias:Strings"}
+schema	/types/Numbers	{"kind":"alias","name":"Numbers","underlying":"map<number>","identity":"alias:Numbers"}
+schema	/types/Value	{"kind":"union","name":"Value","branches":["Strings","Numbers"],"identity":"union:Value","contract_version":"v0.4.0","discriminator_required":true,"discriminator_key":"$type","branch_labels":["Strings","Numbers"]}
+declaration	/declarations/0	{"index":0,"kind":"type","name":"Strings","declared_type":"map<string>","inferred_type":"Strings","dependencies":[]}
+declaration	/declarations/1	{"index":1,"kind":"type","name":"Numbers","declared_type":"map<number>","inferred_type":"Numbers","dependencies":[]}
+declaration	/declarations/2	{"index":2,"kind":"type","name":"Value","declared_type":"Strings | Numbers","inferred_type":"Value","dependencies":["Strings","Numbers"]}
+declaration	/declarations/3	{"index":3,"kind":"const","name":"text","declared_type":"Value","inferred_type":"Value","dependencies":[],"value_path":"/values/text"}
+value	/values/text	{"category":"object","type":"Value","declared_type":"Value","keys":["name"],"dynamic_type":"Strings","union_branch":"alias:Strings","selected_branch":"Strings","union_path":["Strings"],"discriminator":"Strings","contract_version":"v0.4.0","discriminator_key":"$type","discriminator_position":{"line":4,"column":22,"offset":109}}
+value	/values/text/name	{"category":"string","type":"string","value":"edge"}
+declaration	/declarations/4	{"index":4,"kind":"const","name":"count","declared_type":"Value","inferred_type":"Value","dependencies":[],"value_path":"/values/count"}
+value	/values/count	{"category":"object","type":"Value","declared_type":"Value","keys":["count"],"dynamic_type":"Numbers","union_branch":"alias:Numbers","selected_branch":"Numbers","union_path":["Numbers"],"discriminator":"Numbers","contract_version":"v0.4.0","discriminator_key":"$type","discriminator_position":{"line":5,"column":23,"offset":166}}
+value	/values/count/count	{"category":"number","type":"number","lexeme":"7","canonical":"7"}

@@ -44,6 +44,7 @@ type valueRecord struct {
 	array                 []*valueRecord
 	object                map[string]*valueRecord
 	keyPos                map[string]lexer.Position
+	keySpan               map[string]SourceSpan
 	keyQuoted             map[string]bool
 	objectKeys            []string
 	absentFields          []string

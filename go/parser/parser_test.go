@@ -431,6 +431,23 @@ func TestParseTokensAPI(t *testing.T) {
 	}
 }
 
+func TestParseDiagnosticLimitRetainsOneTruncationRecord(t *testing.T) {
+	src := []byte(`const first = ; const second = ;`)
+	tree := ParseTokensWithDiagnosticLimit(src, lexer.Scan(src), 1)
+	if len(tree.Diagnostics) != 2 {
+		t.Fatalf("diagnostics = %d, want retained cap plus truncation", len(tree.Diagnostics))
+	}
+	truncations := 0
+	for _, diagnostic := range tree.Diagnostics {
+		if diagnostic.Code == "TLPS9001" {
+			truncations++
+		}
+	}
+	if truncations != 1 || tree.Diagnostics[1].Message != "diagnostic limit reached; further diagnostics suppressed" {
+		t.Fatalf("diagnostics = %#v, want one deterministic truncation record", tree.Diagnostics)
+	}
+}
+
 func TestParseDefaultIsDeclarationSyntactically(t *testing.T) {
 	// Final-position semantics are resolver concerns; parser accepts default anywhere.
 	src := `default early; const x = 1; default x;`

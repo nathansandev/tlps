@@ -1,0 +1,7 @@
+category=resource-limit
+code=TLPS7008
+phase=resolution
+path=/values/second
+offset=51
+line=1
+column=52

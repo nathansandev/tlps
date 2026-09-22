@@ -1,4 +1,11 @@
 category=duplicate-declaration
+code=TLPS3001
+phase=resolution
 offset=19
+end_offset=20
 line=1
 column=20
+end_line=1
+end_column=21
+related=[{"offset":6,"end_offset":7,"line":1,"column":7,"end_line":1,"end_column":8,"label":"first declaration"}]
+cause=ErrDuplicateDeclaration

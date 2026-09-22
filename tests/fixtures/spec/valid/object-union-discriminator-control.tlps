@@ -1,0 +1,2 @@
+type TextOrFlag = map<string> | bool;
+const value: TextOrFlag = {name: "edge"};

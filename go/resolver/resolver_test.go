@@ -160,3 +160,27 @@ func TestResolveNestedDiagnosticSpans(t *testing.T) {
 		t.Fatalf("unknown-name span/pos = %+v/%+v, want reference at %d", d.Span, d.Pos, refStart)
 	}
 }
+
+func TestResolveDiagnosticCapAddsOneDeterministicTruncationRecord(t *testing.T) {
+	doc := &ast.Document{
+		Source:    []byte("bad input"),
+		HasErrors: true,
+		Diagnostics: []ast.Diagnostic{
+			{Span: lexer.Span{Start: 0, End: 1}, Message: "first syntax error", Code: "TLPS2001", Phase: "syntax", Origin: "parser"},
+			{Span: lexer.Span{Start: 4, End: 5}, Message: "second syntax error", Code: "TLPS2001", Phase: "syntax", Origin: "parser"},
+		},
+	}
+	limits := DefaultLimits()
+	limits.MaxDiagnostics = 1
+	result, err := Resolve(doc, limits)
+	if err == nil || result == nil {
+		t.Fatalf("Resolve result=%#v err=%v, want capped diagnostics", result, err)
+	}
+	if len(result.Diagnostics) != 2 {
+		t.Fatalf("diagnostic count = %d, want retained cap plus truncation", len(result.Diagnostics))
+	}
+	truncated := result.Diagnostics[1]
+	if truncated.Kind != DiagDiagnosticTruncated || truncated.Code != "TLPS9001" || truncated.Phase != PhaseSyntax || truncated.Span.Start != 4 || truncated.Span.End != 5 {
+		t.Fatalf("truncation diagnostic = %#v", truncated)
+	}
+}

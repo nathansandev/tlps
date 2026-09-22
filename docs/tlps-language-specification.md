@@ -8,6 +8,13 @@ types, validation, diagnostics, canonical encoding, and resource limits. TLPS
 is a data format. It does not contain executable expressions, functions,
 imports, or a runtime.
 
+The current public language contract is TLPS v0.3.0. Object-union discriminator
+semantics are ratified as a TLPS v0.4.0-only addition. The v0.3.0 rules and
+documents remain valid, and a v0.3.0 implementation is not required to accept
+the discriminator metadata emitted by a v0.4.0 implementation. Acceptance of
+the behavior by an implementation before v0.4.0 does not change this version
+assignment.
+
 The grammar is normative. The semantic rules and tables in this document are
 normative unless they explicitly describe a host-language API.
 
@@ -226,6 +233,15 @@ field rejection. Unknown forced fields retain their inferred type and are
 marked as extras in the document value model. Declared fields precede extras
 in the retained object order.
 
+Object-union discriminator metadata is not a struct field or a forced extra.
+When a value is validated against a discriminator-required union, the metadata
+entry is consumed before branch validation and is excluded from declared fields,
+logical object keys, child lookup, map entries, and extras. A forced
+instantiation cannot use the metadata key as an extra in a value being validated
+against such a union, and an extra cannot replace, override, or duplicate the
+metadata entry. Struct instantiations use their nominal struct syntax and do not
+carry object-union discriminator metadata.
+
 Both forms use `=` for field assignments, unlike anonymous object values,
 which use `:`. A known struct name followed by `{` or `!` is interpreted as a
 struct instantiation. An unknown name in either form is an unknown-struct
@@ -244,9 +260,33 @@ with the declared underlying type. A union right-hand side creates a named
 union with distinct identity. Union branches are flattened when a union is
 declared and duplicate branch identities are rejected.
 
+For discriminator analysis, aliases and unnamed nested unions are expanded to
+their object leaves. An object leaf is a map type or a nominal struct type.
+Two object leaves overlap when they can accept the same object value after
+nominal validation. Map leaves overlap with one another because each accepts
+the same class of anonymous object values. Different nominal struct names do
+not overlap because struct validation is nominal, and an object leaf does not
+overlap a non-object branch. A union requires a discriminator exactly when its
+expanded object leaves contain an overlapping pair. This property belongs to
+the union schema and applies whenever an object value is validated against that
+union, including values reached through aliases, nested unions, or references.
+Therefore, non-object unions, mixed unions with no overlapping object leaves,
+disjoint object unions, and ordinary single-match unions do not require a
+discriminator.
+
+Each overlapping object leaf must have a stable, non-empty branch label. The
+label is the declaration or nominal name of the leaf after expansion, such as
+the name of a named map alias or struct. Labels are case-sensitive and unique
+within the union. An unnamed or duplicate label makes the discriminator
+requiredness invalid at schema validation time. The declaration order of the
+expanded leaves is the branch order. No branch-priority rule is introduced.
+
 For a value validated against a union, every branch is tested. Exactly one
 branch must accept the value. Zero matches produce a type mismatch; more than
-one match produces an ambiguous-type error. There is no branch-priority rule.
+one match produces an ambiguous-type error. For a discriminator-required union
+and an object value, the discriminator is applied before ordinary branch
+matching. The selected branch must still accept the remaining logical object;
+the discriminator never waives ordinary type, field, or extra validation.
 
 ### Enums
 
@@ -308,6 +348,44 @@ When a value is validated against an explicit type, the value category, all
 composite members, tuple length and positions, struct identity, enum member,
 union branch, and numeric representation are checked. A type alias validates
 against its underlying type while retaining alias identity.
+
+### Object-union discriminator metadata
+
+For a discriminator-required union, an object value must begin with one quoted
+object key whose decoded spelling is exactly `$type`. The key is fixed, not
+configurable, and matching is case-sensitive. The source key must be the first
+object entry, even when the remaining logical entries are otherwise accepted in
+their source order. A second `$type` entry is a duplicate object key and is
+invalid. A differently cased or differently spelled quoted key does not supply
+the discriminator. An unquoted spelling that is not a legal identifier is a
+lexical or syntax error under the ordinary lexer rules.
+
+The discriminator value must be a string literal. Its decoded string is compared
+exactly with one stable branch label, including case and all decoded characters;
+there is no numeric, boolean, or other coercion. An empty string is not valid
+because a required branch label is non-empty. Unknown labels are invalid. The
+selected label is tested against the remaining object entries, so a label whose
+branch rejects those entries is a discriminator mismatch.
+
+The metadata entry is consumed for branch selection and is not a logical object
+entry. Consequently, `Keys`, child lookup, inferred map shape, field presence,
+extras, and canonical logical-entry ordering do not include `$type`. Its value
+and source position remain available as discriminator metadata. A `$type` key
+in an ordinary, non-discriminator object is an ordinary object key and follows
+the general object rules.
+
+Explicit struct fields use identifier names and therefore cannot declare the
+quoted metadata key. A quoted `$type` assignment in strict struct syntax is an
+unknown field. In forced struct syntax it is an extra only when the value is not
+being validated against a discriminator-required union; it cannot collide with
+or supply discriminator metadata in a discriminator-required context.
+
+The schema view of a required union exposes that requiredness, the fixed key,
+the expanded branch labels, and their declaration order. The value view exposes
+the selected branch label, the union path through named aliases or nested
+unions, the exact discriminator string, and its source position. These metadata
+properties participate in typed value equality. Logical keys and children
+retain their ordinary object meaning and never include `$type`.
 
 ### Exact numbers
 
@@ -461,6 +539,22 @@ text and are listed here:
 | `ErrUnguardedRecursion` | `unguarded self-reference to struct Name in field "field"` |
 | `ErrDuplicateBranch` | `duplicate union branch Type in type Name` |
 
+Discriminator diagnostics use the stable `TLPS6009` code. Their causes and
+primary positions are:
+
+| Condition | Category and cause | Primary position |
+|---|---|---|
+| Required metadata is missing, misplaced, wrongly spelled, or has a non-string value | `invalid-discriminator`, `ErrInvalidDiscriminator` | The object opening position for missing or misplaced metadata; the `$type` key position for an invalid value |
+| The label is not declared by the union | `unknown-discriminator`, `ErrUnknownDiscriminator` | The object value position |
+| The selected branch rejects the remaining logical object | `discriminator-mismatch`, `ErrDiscriminatorMismatch` | The object value position |
+| `$type` occurs more than once | `duplicate-key`, `ErrDuplicateKey` | The later key occurrence |
+
+For a union that does not require metadata, the ordinary exact-one matching
+rules remain in force. Zero matches use `TLPS6007` and `ErrUnionNoMatch` or the
+more specific type-mismatch cause. Multiple matches use `TLPS6008` and
+`ErrAmbiguousType`. Discriminator validation does not introduce branch priority
+or change these ordinary union outcomes.
+
 Other exact limit messages are listed in the limits section. A multi-error
 parse result is formatted as `tlps: N errors encountered during parsing:`
 followed by each error on a numbered line in discovery order. No invalid
@@ -491,10 +585,19 @@ for a given document and has these rules:
    schema order, supplied fields replace defaults in place, and supplied
    fields without a default, including forced extras, are appended in supply
    order. Omitted optional fields are not emitted.
-10. A direct top-level constant reference is emitted as its reference name
+10. A discriminator-required anonymous object emits the quoted `$type` metadata
+    entry first, followed by its retained logical object entries. The metadata
+    is emitted exactly once and is never emitted as a second logical child.
+    Struct instantiations retain struct assignment syntax and do not emit
+    discriminator metadata.
+11. A direct top-level constant reference is emitted as its reference name
     rather than expanded value. Other values retain their parsed structure.
-11. Parsed number lexemes are retained. A value typed as `float32` or
+12. Parsed number lexemes are retained. A value typed as `float32` or
     `float64` whose converted value is zero is emitted as `0`.
+
+Canonical encoding followed by parsing and encoding again is byte-idempotent.
+The second encoding contains the same discriminator key, quoted label, logical
+entry order, and no duplicate metadata entry as the first encoding.
 
 `Document.MarshalIndent` and `Encoder.SetIndent` can add a prefix and replace
 the canonical four-space indentation. They do not change the value or
@@ -526,47 +629,74 @@ declarations must be retained.
 ## Resource limits
 
 `DefaultLimits` supplies these finite limits. `ParseWithLimits`, file parsing,
-and stream decoding normalize every non-positive configured field back to its
-default.
+stream decoding, document decoding, and encoding normalize every non-positive
+configured field back to its default. The two alias fields are normalized into
+their canonical fields. When both spellings are supplied through the Go API,
+the canonical field remains authoritative; the shared `.limits` format rejects
+that ambiguous combination.
 
-| Limit field | Default | Charged for |
-|---|---:|---|
-| `MaxInputBytes` | 10 MiB | Complete input byte length. Exactly the limit is accepted; larger input is rejected. |
-| `MaxDepth` | 128 | Active parsed-value depth and later traversal depth. |
-| `MaxTypeDepth` | 128 | Active type-expression depth. |
-| `MaxTypeNodes` | 100,000 | Parsed type primary nodes. |
-| `MaxDeclarations` | 10,000 | Every constant, struct, type, enum, and default declaration. |
-| `MaxIdentifierBytes` | 1 MiB | Identifier byte length. |
-| `MaxStructFields` | 1,024 | Fields in one struct definition. |
-| `MaxMapEntries` | 100,000 | Entries in one parsed object or map. |
-| `MaxArrayEntries` | 100,000 | Elements in one parsed array. |
-| `MaxStringBytes` | 1 MiB | Decoded strings and object keys. |
-| `MaxValueNodes` | 1,000,000 | Parsed value nodes and shared traversal work for typed decoding, conversion, and document encoding. |
-| `MaxEnumMembers` | 10,000 | Members in one enum. |
-| `MaxUnionBranches` | 1,024 | Branches in a union. |
+The following table is the complete Go `Limits` surface. A boundary value is
+accepted, while the first charged unit beyond it produces the listed limit
+diagnostic. Phases identify the operation that owns the check. These are the
+current Go v0.3.0 API limits and implementation contract, not a v0.4.0 release
+claim.
 
-The exact limit diagnostics are:
+| Limit field | Default | Charged unit | Phase and preflight point | Status |
+|---|---:|---|---|---|
+| `MaxInputBytes` | 10 MiB | Complete source bytes | syntax, before scanning | Go v0.3.0 |
+| `MaxOutputBytes` | 10 MiB | Emitted output bytes | encoding, before buffer growth and reindent output | Go v0.3.0 |
+| `MaxTokens` | 2,000,000 | Lossless emitted tokens, including trivia, illegal tokens, and EOF | syntax, before token-slice growth beyond the boundary | Go v0.3.0 |
+| `MaxDepth` | 128 | Active semantic value depth | resolution, conversion, and encoding, before recursion | Go v0.3.0 |
+| `MaxTypeDepth` | 128 | Active type-expression depth | resolution, before descending into a type child | Go v0.3.0 |
+| `MaxTypeNodes` | 100,000 | Type-expression primary nodes | resolution, before type-node allocation | Go v0.3.0 |
+| `MaxDeclarations` | 10,000 | Top-level const, struct, type, enum, and default declarations | resolution and encoding, before declaration-record growth | Go v0.3.0 |
+| `MaxIdentifierBytes` | 1 MiB | One decoded identifier in UTF-8 bytes | resolution and encoding, before retaining or emitting the identifier | Go v0.3.0 |
+| `MaxStructFields` | 1,024 | Fields in one struct definition or encoded struct object | resolution and encoding, before field growth | Go v0.3.0 |
+| `MaxMapEntries` | 100,000 | Logical entries in one object or map | resolution, conversion, and encoding, before map growth or key sorting | Go v0.3.0 |
+| `MaxArrayEntries` | 100,000 | Elements in one array or slice | resolution, conversion, and encoding, before collection growth | Go v0.3.0 |
+| `MaxStringBytes` | 1 MiB | One decoded string or key in UTF-8 bytes | syntax/resolution and encoding, before retaining or quoting the value | Go v0.3.0 |
+| `MaxKeyBytes` | 10 MiB | Total decoded key bytes in one object/map operation | resolution, conversion, and encoding, before key retention or sorting | Go v0.3.0 |
+| `MaxValueNodes` | 1,000,000 | Semantic value records, including expanded reference/default copies and operation traversal records | resolution, conversion, and encoding, before node allocation or recursion | Go v0.3.0 |
+| `MaxEnumMembers` | 10,000 | Members in one enum | resolution and encoding, before member growth | Go v0.3.0 |
+| `MaxUnionBranches` | 1,024 | Branches in one union and candidate attempts selected for that union | resolution/validation, before branch storage or an attempt | Go v0.3.0 |
+| `MaxTotalStructFields` | 100,000 | Struct fields across one operation | resolution and encoding, before the next field is retained | Go v0.3.0 |
+| `MaxTotalEnumMembers` | 100,000 | Enum members across one operation | resolution and encoding, before the next member is retained | Go v0.3.0 |
+| `MaxTotalUnionBranches` | 100,000 | Union branches across one operation | resolution, before the next branch is retained | Go v0.3.0 |
+| `MaxTotalArrayEntries` | 1,000,000 | Array elements across one operation, including expanded values | resolution, conversion, and encoding, before collection growth | Go v0.3.0 |
+| `MaxTotalMapEntries` | 1,000,000 | Map/object entries across one operation, including expanded values | resolution, conversion, and encoding, before map growth | Go v0.3.0 |
+| `MaxConstReferenceWork` | 1,000,000 | One backward-reference edge and its expanded value copy | resolution, before reference expansion | Go v0.3.0 |
+| `MaxReferenceWork` | 1,000,000 | Alias of `MaxConstReferenceWork` | resolution, same preflight point | Alias |
+| `MaxValidationWork` | 10,000,000 | One semantic type/value validation visit | validation, before the next visit | Go v0.3.0 |
+| `MaxUnionWork` | 10,000,000 | One union branch attempt, including rejected candidates | validation, before cloning or validating a candidate | Go v0.3.0 |
+| `MaxDiagnostics` | 128 | One retained diagnostic record; one deterministic truncation record may follow the retained cap | owning phase, before diagnostic-record append and related-span append | Go v0.3.0 |
+| `MaxDiagnosticRecords` | 128 | Alias of `MaxDiagnostics` | same diagnostic preflight point | Alias |
+| `MaxRelatedSpans` | 256 | One retained related span on a diagnostic | owning phase, before related-span append | Go v0.3.0 |
+| `MaxConversionNodes` | 1,000,000 | One typed or generic conversion node | conversion, before destination allocation or recursive conversion | Go v0.3.0 |
+| `MaxNumberDigits` | 1,000,000 | ASCII digits in one numeric lexeme or later number operation | syntax/resolution and limit-aware number operations, before decimal-part construction | Go v0.3.0 |
+| `MaxNumberExponent` | 1,000,000 | Absolute exponent magnitude used by a bounded number operation | resolution and limit-aware rational/comparison/conversion operations, before powers or decimal expansion | Go v0.3.0, canonical rendering remains separate |
 
-| Condition | Message |
-|---|---|
-| Input | `tlps: input exceeds configured limit` |
-| Declarations | `declaration limit exceeded` |
-| Type depth | `maximum type expression depth exceeded` |
-| Type nodes | `type node limit exceeded` |
-| Type union branches | `union branch limit exceeded` |
-| Identifier or declaration name | `... name length exceeds configured limit` |
-| Struct fields | `struct field limit exceeded` |
-| Enum members | `enum member limit exceeded` |
-| String | `string length exceeds configured limit` |
-| Object key | `object key length exceeds configured limit` |
-| Array entries | `array entry limit exceeded` |
-| Object entries | `maximum object entry count exceeded` |
-| Traversal nodes | `value node limit exceeded during typed decoding`, `value node limit exceeded during conversion`, or `value node limit exceeded during canonical encoding` |
-| Traversal depth | `maximum value depth exceeded during typed decoding`, `maximum value depth exceeded during conversion`, or `maximum value depth exceeded during canonical encoding` |
+The parser's lexeme digit check is distinct from later `Number` operations.
+`Number.RationalWithLimits`, `EqualWithLimits`, `IsIntegralWithLimits`,
+`CanonicalWithLimits`, `Int64WithLimits`, `Uint64WithLimits`,
+`Float32WithLimits`, and `Float64WithLimits` accept caller-supplied limits.
+The no-argument methods retain their existing API behavior. Canonical rendering
+does not expand a large exponent and the existing `Canonical` method does not
+silently acquire a new ceiling.
 
-Parsing and each later decode or encoding operation use their own traversal
-budget. Reference expansion is charged for the expanded values, not merely
-for the reference token or pointer/interface wrapper.
+Each parse, decode, or encode call uses one deterministic budget shared by its
+suboperations. References, struct defaults, rejected union branches, and
+immutable value sharing cannot reset the value, validation, collection,
+conversion, diagnostic, or output counters. Raw tokens, trivia, CST nodes, and
+unresolved AST nodes are transient syntax storage bounded by input bytes and
+tokens; they do not introduce a new public limit class and are released before
+document publication.
+
+Limit failures use the structured diagnostic codes and phases assigned by the
+diagnostic contract. Input, token, and output failures use `CodeInputLimit`,
+`CodeTokenLimit`, and `CodeOutputLimit`; other resource failures use the
+existing `CodeLimit`, `CodeValidationLimit`, `CodeUnionLimit`,
+`CodeReferenceLimit`, or `CodeDiagnosticTruncated` families. Exact error prose
+is not the machine-readable contract.
 
 ## Complete API example
 
@@ -619,4 +749,4 @@ const server = Server!{host = "edge", port = 80, extra = true};
 default server;
 ```
 
-Last reviewed: 2026-08-29
+Last reviewed: 2026-09-22

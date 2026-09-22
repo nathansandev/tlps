@@ -194,10 +194,22 @@ func (d *Document) Decode(v any) error {
 	}
 	worker := newDocumentDecoder(d.source, d.limits)
 	if rv.Kind() == reflect.Struct {
+		if err := worker.budget.preflightConversionCount(d.position(), len(d.names)); err != nil {
+			return worker.valueTraversalError(d.position(), err)
+		}
+		if err := worker.budget.chargeKeys(d.position(), d.names, PhaseConversion); err != nil {
+			return worker.valueTraversalError(d.position(), err)
+		}
+		if err := worker.budget.chargeMap(d.position(), len(d.names), PhaseConversion); err != nil {
+			return worker.valueTraversalError(d.position(), err)
+		}
 		for _, name := range d.names {
 			field, ok := worker.resolveField(rv, name)
 			if !ok {
-				return worker.newTaggedError(d.positions[name], ErrUnknownField, "top-level const '%s' has no matching field in %s", name, rv.Type())
+				position := d.positions[name]
+				err := worker.newTaggedErrorAt(position, pointSpan(position), ErrUnknownField, CodeInvalidObjectKey, PhaseConversion, "top-level const '%s' has no matching field in %s", name, rv.Type())
+				err.path = "/values/" + diagnosticPathSegment(name)
+				return err
 			}
 			if err := worker.setGoValue(d.values[name], field); err != nil {
 				return err
@@ -206,10 +218,29 @@ func (d *Document) Decode(v any) error {
 		return nil
 	}
 	if rv.Kind() != reflect.Map || rv.Type().Key().Kind() != reflect.String {
-		return worker.newDecodeError(d.position(), "can only decode the root to a struct or map with string keys, got %s", rv.Kind())
+		return worker.newDecodeErrorAt(d.position(), pointSpan(d.position()), CodeTypeMismatch, PhaseConversion, ErrTypeMismatch, fmt.Sprintf("can only decode the root to a struct or map with string keys, got %s", rv.Kind()))
 	}
 	if rv.IsNil() {
+		if err := worker.budget.preflightConversionCount(d.position(), len(d.names)); err != nil {
+			return worker.valueTraversalError(d.position(), err)
+		}
+		if err := worker.budget.chargeKeys(d.position(), d.names, PhaseConversion); err != nil {
+			return worker.valueTraversalError(d.position(), err)
+		}
+		if err := worker.budget.chargeMap(d.position(), len(d.names), PhaseConversion); err != nil {
+			return worker.valueTraversalError(d.position(), err)
+		}
 		rv.Set(reflect.MakeMap(rv.Type()))
+	} else {
+		if err := worker.budget.preflightConversionCount(d.position(), len(d.names)); err != nil {
+			return worker.valueTraversalError(d.position(), err)
+		}
+		if err := worker.budget.chargeKeys(d.position(), d.names, PhaseConversion); err != nil {
+			return worker.valueTraversalError(d.position(), err)
+		}
+		if err := worker.budget.chargeMap(d.position(), len(d.names), PhaseConversion); err != nil {
+			return worker.valueTraversalError(d.position(), err)
+		}
 	}
 	for _, name := range d.names {
 		if err := setMapEntry(worker, rv, name, d.values[name]); err != nil {

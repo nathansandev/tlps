@@ -1,0 +1,5 @@
+type Strings = map<string>;
+type Numbers = map<number>;
+type Value = Strings | Numbers;
+const text: Value = {"$type": "Strings", name: "edge"};
+const count: Value = {"$type": "Numbers", count: 7};

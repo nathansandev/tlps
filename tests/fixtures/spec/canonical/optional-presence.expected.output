@@ -1,0 +1,6 @@
+struct Config {
+    required: string;
+    optional: optional<string>;
+    retries: uint8 = 3;
+};
+const config = Config!{retries = 3, required = "ok", "future-field" = [1, 2]};

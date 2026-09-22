@@ -36,6 +36,9 @@ type Document struct {
 type Diagnostic struct {
 	Span    lexer.Span
 	Message string
+	Code    string
+	Phase   string
+	Origin  string
 }
 
 // DeclKind classifies a top-level declaration.

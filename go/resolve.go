@@ -3,7 +3,6 @@ package tlps
 import (
 	"bytes"
 	"fmt"
-	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -25,12 +24,12 @@ func resolvePipelineWithInputCheck(source []byte, limits Limits, checkInput bool
 		return nil, inputLimitDiagnostic()
 	}
 
-	tokens := lexer.Scan(source)
-	if err := enforceTokenLimit(source, tokens, limits.MaxTokens); err != nil {
+	tokens, err := scanTokensWithLimit(source, limits.MaxTokens)
+	if err != nil {
 		return nil, err
 	}
-	tree := parser.ParseTokens(source, tokens)
-	astDocument, err := ast.Build(tree)
+	tree := parser.ParseTokensWithDiagnosticLimit(source, tokens, limits.MaxDiagnostics)
+	astDocument, err := ast.BuildWithDiagnosticLimit(tree, limits.MaxDiagnostics)
 	if err != nil {
 		return nil, newLayeredDiagnosticError(source, []resolverDiagnostic{{
 			message: err.Error(),
@@ -63,15 +62,22 @@ func resolvePipelineWithInputCheck(source []byte, limits Limits, checkInput bool
 	return publishResolverResult(source, limits, semantic), nil
 }
 
-func enforceTokenLimit(source []byte, tokens []lexer.Token, limit int) error {
-	if limit <= 0 || len(tokens) <= limit {
-		return nil
+func scanTokensWithLimit(source []byte, limit int) ([]lexer.Token, error) {
+	scanner := lexer.NewScanner(source)
+	var tokens []lexer.Token
+	for {
+		token := scanner.Next()
+		if len(tokens) >= limit {
+			return nil, tokenLimitDiagnostic(source, token.StartPos)
+		}
+		tokens = append(tokens, token)
+		if token.Kind == lexer.KindEOF {
+			return tokens, nil
+		}
 	}
-	index := limit
-	if index >= len(tokens) {
-		index = len(tokens) - 1
-	}
-	position := tokens[index].StartPos
+}
+
+func tokenLimitDiagnostic(source []byte, position lexer.Position) error {
 	return &DiagnosticError{
 		pos:      position,
 		span:     SourceSpan{Start: position, End: position},
@@ -104,6 +110,7 @@ func adaptResolverLimits(limits Limits) resolver.Limits {
 		MaxMapEntries:         limits.MaxMapEntries,
 		MaxArrayEntries:       limits.MaxArrayEntries,
 		MaxStringBytes:        limits.MaxStringBytes,
+		MaxKeyBytes:           limits.MaxKeyBytes,
 		MaxValueNodes:         limits.MaxValueNodes,
 		MaxEnumMembers:        limits.MaxEnumMembers,
 		MaxUnionBranches:      limits.MaxUnionBranches,
@@ -392,6 +399,7 @@ func (m *rootMaterializer) valueOf(source *resolver.Value) *valueRecord {
 	}
 	result.object = make(map[string]*valueRecord, len(source.Entries))
 	result.keyPos = make(map[string]lexer.Position, len(source.Entries))
+	result.keySpan = make(map[string]SourceSpan, len(source.Entries))
 	result.keyQuoted = make(map[string]bool, len(source.Entries))
 	result.objectKeys = append([]string(nil), source.Keys...)
 	if len(result.objectKeys) == 0 && len(source.Entries) != 0 {
@@ -406,6 +414,7 @@ func (m *rootMaterializer) valueOf(source *resolver.Value) *valueRecord {
 		}
 		result.object[entry.Key] = m.valueOf(entry.Value)
 		result.keyPos[entry.Key] = m.span(entry.KeySpan).Start
+		result.keySpan[entry.Key] = m.span(entry.KeySpan)
 		result.keyQuoted[entry.Key] = entry.Quoted
 	}
 	if source.QuotedKeys != nil {
@@ -416,6 +425,7 @@ func (m *rootMaterializer) valueOf(source *resolver.Value) *valueRecord {
 	if source.KeySpans != nil {
 		for key, span := range source.KeySpans {
 			result.keyPos[key] = m.span(span).Start
+			result.keySpan[key] = m.span(span)
 		}
 	}
 	result.suppliedFields = copyBoolMap(source.SuppliedFields)
@@ -511,6 +521,8 @@ type resolverDiagnostic struct {
 	phase    resolver.Phase
 	severity resolver.Severity
 	message  string
+	code     DiagnosticCode
+	origin   string
 	span     lexer.Span
 	pos      lexer.Position
 	path     string
@@ -524,10 +536,12 @@ func resolverDiagnostics(source []resolver.Diagnostic) []resolverDiagnostic {
 		phase   resolver.Phase
 		message string
 		span    lexer.Span
+		path    string
+		code    string
 	}
 	seen := make(map[diagnosticKey]bool, len(source))
 	for _, diagnostic := range source {
-		key := diagnosticKey{kind: diagnostic.Kind, phase: diagnostic.Phase, message: diagnostic.Message, span: diagnostic.Span}
+		key := diagnosticKey{kind: diagnostic.Kind, phase: diagnostic.Phase, message: diagnostic.Message, span: diagnostic.Span, path: diagnostic.Path, code: diagnostic.Code}
 		if seen[key] {
 			continue
 		}
@@ -537,6 +551,8 @@ func resolverDiagnostics(source []resolver.Diagnostic) []resolverDiagnostic {
 			phase:    diagnostic.Phase,
 			severity: diagnostic.Severity,
 			message:  diagnostic.Message,
+			code:     DiagnosticCode(diagnostic.Code),
+			origin:   diagnostic.Origin,
 			span:     diagnostic.Span,
 			pos:      diagnostic.Pos,
 			path:     diagnostic.Path,
@@ -549,40 +565,68 @@ func resolverDiagnostics(source []resolver.Diagnostic) []resolverDiagnostic {
 type layeredDiagnosticsError struct {
 	errors      []*DiagnosticError
 	diagnostics []Diagnostic
+	primary     *DiagnosticError
 }
 
 func newLayeredDiagnosticError(source []byte, sourceDiagnostics []resolverDiagnostic) error {
 	if len(sourceDiagnostics) == 0 {
 		return nil
 	}
-	sourceDiagnostics = preferPrimaryDiagnostics(sourceDiagnostics)
 	errors := make([]*DiagnosticError, 0, len(sourceDiagnostics))
 	diagnostics := make([]Diagnostic, 0, len(sourceDiagnostics))
-	for _, sourceDiagnostic := range sourceDiagnostics {
+	primaryIndex := preferredDiagnosticIndex(sourceDiagnostics)
+	var primary *DiagnosticError
+	for index, sourceDiagnostic := range sourceDiagnostics {
 		diagnosticError := rootDiagnosticError(source, sourceDiagnostic)
 		errors = append(errors, diagnosticError)
 		diagnostics = append(diagnostics, diagnosticError.Diagnostic())
+		if index == primaryIndex {
+			primary = diagnosticError
+		}
 	}
-	return &layeredDiagnosticsError{errors: errors, diagnostics: diagnostics}
+	return &layeredDiagnosticsError{errors: errors, diagnostics: diagnostics, primary: primary}
 }
 
-// preferPrimaryDiagnostics stable-sorts diagnostics so specific lexical scanner
-// failures (BOM, non-ASCII identifiers, NUL, invalid UTF-8, string escapes)
-// surface before generic recovery notes such as "expected declaration" or
-// "missing IDENT". Spec fixtures classify the primary error only.
-func preferPrimaryDiagnostics(diagnostics []resolverDiagnostic) []resolverDiagnostic {
-	if len(diagnostics) < 2 {
-		return diagnostics
+// preferredDiagnosticIndex preserves discovery order while retaining the
+// observed Go primary-selection preference for the single diagnostic view.
+func preferredDiagnosticIndex(diagnostics []resolverDiagnostic) int {
+	primary := -1
+	priority := -1
+	for index, diagnostic := range diagnostics {
+		if diagnostic.kind == resolver.DiagDiagnosticTruncated || diagnostic.code == CodeDiagnosticTruncated {
+			continue
+		}
+		candidatePriority := diagnosticPriority(diagnostic)
+		if primary < 0 || candidatePriority > priority {
+			primary = index
+			priority = candidatePriority
+		}
 	}
-	ordered := append([]resolverDiagnostic(nil), diagnostics...)
-	sort.SliceStable(ordered, func(i, j int) bool {
-		return diagnosticPriority(ordered[i].message) > diagnosticPriority(ordered[j].message)
-	})
-	return ordered
+	if primary >= 0 {
+		return primary
+	}
+	if len(diagnostics) != 0 {
+		return 0
+	}
+	return -1
 }
 
-func diagnosticPriority(message string) int {
-	lower := strings.ToLower(message)
+func diagnosticPriority(diagnostic resolverDiagnostic) int {
+	switch diagnostic.code {
+	case CodeBOM, CodeNUL, CodeNonASCIIIdentifier, CodeInvalidUTF8:
+		return 100
+	case CodeInvalidStringUTF8, CodeUnterminatedString, CodeUnterminatedComment,
+		CodeUnescapedControl, CodeTruncatedEscape, CodeTruncatedNumericEscape,
+		CodeInvalidNumericEscape, CodeNonScalarEscape, CodeUnknownEscape:
+		return 90
+	case CodeInvalidNumber, CodeInvalidObjectKey:
+		return 80
+	case CodeInvalidValue:
+		return 30
+	case CodeSyntax:
+		return 20
+	}
+	lower := strings.ToLower(diagnostic.message)
 	switch {
 	case strings.Contains(lower, "byte order mark"),
 		strings.Contains(lower, "non-ascii identifier"),
@@ -628,7 +672,14 @@ func (e *layeredDiagnosticsError) Diagnostics() []Diagnostic {
 	if e == nil {
 		return nil
 	}
-	return append([]Diagnostic(nil), e.diagnostics...)
+	return copyDiagnostics(e.diagnostics)
+}
+
+func (e *layeredDiagnosticsError) primaryDiagnostic() (Diagnostic, bool) {
+	if e == nil || e.primary == nil {
+		return Diagnostic{}, false
+	}
+	return e.primary.Diagnostic(), true
 }
 
 func (e *layeredDiagnosticsError) Unwrap() []error {
@@ -648,15 +699,9 @@ func rootDiagnosticError(source []byte, diagnostic resolverDiagnostic) *Diagnost
 	if diagnostic.pos.Line > 0 {
 		start = lexer.Position{Line: diagnostic.pos.Line, Column: diagnostic.pos.Column, Offset: diagnostic.pos.Offset}
 	}
-	if diagnostic.kind == resolver.DiagNumericRange && start.Column > 1 {
-		start.Column--
-		if start.Offset > 0 {
-			start.Offset--
-		}
-	}
 	end := rootPositionAt(source, diagnostic.span.End)
 	span := SourceSpan{Start: start, End: end}
-	if diagnostic.span.End == diagnostic.span.Start || diagnostic.kind == resolver.DiagNumericRange {
+	if diagnostic.span.End == diagnostic.span.Start {
 		span.End = start
 	}
 	message := rootDiagnosticMessage(source, diagnostic)
@@ -679,6 +724,7 @@ func rootDiagnosticError(source []byte, diagnostic resolverDiagnostic) *Diagnost
 		code:     code,
 		phase:    phase,
 		path:     diagnostic.path,
+		origin:   diagnostic.origin,
 		related:  related,
 		severity: SeverityError,
 	}
@@ -697,10 +743,8 @@ func rootDiagnosticMessage(source []byte, diagnostic resolverDiagnostic) string 
 			kind = "IDENT"
 		}
 		return fmt.Sprintf("expected literal value, got %s (%q)", strings.ToLower(kind), literal)
-	case resolver.DiagInvalidDefault:
-		if strings.Contains(strings.ToLower(message), "final") {
-			return "default declaration must be the final declaration"
-		}
+	case resolver.DiagInvalidDefault, resolver.DiagDefaultNotFinal:
+		return "default declaration must be the final declaration"
 	case resolver.DiagMalformed:
 		return rootLegacyMalformedMessage(source, diagnostic)
 	}
@@ -876,6 +920,16 @@ func isRootASCIIDigit(b byte) bool {
 }
 
 func resolverDiagnosticMetadata(diagnostic resolverDiagnostic) (DiagnosticCode, DiagnosticPhase, error) {
+	if diagnostic.code != "" {
+		phase := resolverPhase(diagnostic.phase)
+		if phase == "" {
+			phase = phaseForDiagnosticCode(diagnostic.code)
+		}
+		if diagnostic.code == CodeDiagnosticTruncated {
+			return diagnostic.code, phase, ErrDiagnosticLimit
+		}
+		return diagnostic.code, phase, nil
+	}
 	messageCode, messagePhase := inferDiagnosticMetadata(nil, diagnostic.message)
 	code := messageCode
 	phase := resolverPhase(diagnostic.phase)
@@ -887,13 +941,13 @@ func resolverDiagnosticMetadata(diagnostic resolverDiagnostic) (DiagnosticCode, 
 			cause = ErrDuplicateStructDefinition
 		}
 	case resolver.DiagNameConflict:
-		if strings.Contains(diagnostic.message, "existing struct") || strings.Contains(diagnostic.message, "existing const") {
-			code, cause = CodeStructConstConflict, ErrStructConstConflict
-		}
+		code, cause = CodeStructConstConflict, ErrStructConstConflict
 	case resolver.DiagUnknownName:
-		code = CodeUnknownReference
+		code, cause = CodeUnknownReference, ErrUnknownReference
 	case resolver.DiagUnknownType:
 		code, cause = CodeUnknownType, ErrUnknownType
+	case resolver.DiagReservedName:
+		code, cause = CodeReservedName, ErrReservedName
 	case resolver.DiagUnknownStruct:
 		code, cause = CodeUnknownStruct, ErrUnknownStruct
 	case resolver.DiagDuplicateField:
@@ -908,16 +962,12 @@ func resolverDiagnosticMetadata(diagnostic resolverDiagnostic) (DiagnosticCode, 
 		code, cause = CodeDuplicateUnionBranch, ErrDuplicateBranch
 	case resolver.DiagInvalidOptional:
 		code, cause = CodeInvalidOptional, ErrInvalidOptional
-		if strings.Contains(diagnostic.message, "cannot have a default") {
-			cause = ErrInvalidOptionalDefault
-		}
 	case resolver.DiagTypeArity:
 		code, cause = CodeTypeArity, ErrTypeArity
 	case resolver.DiagInvalidEnum:
 		code = CodeEnum
-		if strings.Contains(diagnostic.message, "duplicate enum") || strings.Contains(diagnostic.message, "duplicate enum value") {
-			cause = ErrDuplicateEnumMember
-		}
+	case resolver.DiagDuplicateEnumMember:
+		code, cause = CodeDuplicateEnumMember, ErrDuplicateEnumMember
 	case resolver.DiagInvalidDiscriminator:
 		code, cause = CodeDiscriminator, ErrInvalidDiscriminator
 	case resolver.DiagUnknownDiscriminator:
@@ -938,28 +988,62 @@ func resolverDiagnosticMetadata(diagnostic resolverDiagnostic) (DiagnosticCode, 
 		code, cause = CodeRecursion, ErrUnguardedRecursion
 	case resolver.DiagInvalidDefault:
 		code = CodeDefaultTarget
+	case resolver.DiagDefaultTarget:
+		code, cause = CodeDefaultTarget, ErrDefaultTarget
+	case resolver.DiagDefaultNotFinal:
+		code, cause = CodeDefaultTarget, ErrDefaultNotFinal
+	case resolver.DiagInvalidOptionalDefault:
+		code, cause = CodeInvalidOptional, ErrInvalidOptionalDefault
+	case resolver.DiagInvalidNumber:
+		code, phase = CodeInvalidNumber, PhaseSyntax
 	case resolver.DiagLimit:
 		code = CodeLimit
-		switch {
-		case strings.Contains(diagnostic.message, "validation work"):
-			code = CodeValidationLimit
-		case strings.Contains(diagnostic.message, "union work"):
-			code = CodeUnionLimit
-		case strings.Contains(diagnostic.message, "reference work"):
-			code = CodeReferenceLimit
-		case strings.Contains(diagnostic.message, "type expression depth"):
-			cause = ErrTypeDepth
-		}
+	case resolver.DiagValidationLimit:
+		code, phase = CodeValidationLimit, PhaseValidation
+	case resolver.DiagUnionLimit:
+		code, phase = CodeUnionLimit, PhaseValidation
+	case resolver.DiagReferenceLimit:
+		code, phase, cause = CodeReferenceLimit, PhaseResolution, ErrDiagnosticLimit
+	case resolver.DiagTypeDepthLimit:
+		code, phase, cause = CodeLimit, PhaseResolution, ErrTypeDepth
+	case resolver.DiagDiagnosticTruncated:
+		code, cause = CodeDiagnosticTruncated, ErrDiagnosticLimit
 	case resolver.DiagMalformed:
-		code = messageCode
-		if messagePhase != PhaseSyntax {
-			phase = messagePhase
-		}
+		code, phase = CodeSyntax, PhaseSyntax
 	}
 	if phase == "" {
 		phase = messagePhase
 	}
 	return code, phase, cause
+}
+
+func phaseForDiagnosticCode(code DiagnosticCode) DiagnosticPhase {
+	switch code {
+	case CodeInputLimit, CodeTokenLimit, CodeDiagnosticLimit, CodeDiagnosticTruncated:
+		return PhaseSyntax
+	case CodeLimit, CodeReferenceLimit:
+		return PhaseResolution
+	case CodeValidationLimit, CodeUnionLimit:
+		return PhaseValidation
+	case CodeOutputLimit, CodeCycle, CodeEncoding, CodeWriter:
+		return PhaseEncoding
+	}
+	switch {
+	case strings.HasPrefix(code.String(), "TLPS1"):
+		return PhaseLexical
+	case strings.HasPrefix(code.String(), "TLPS2"):
+		return PhaseSyntax
+	case strings.HasPrefix(code.String(), "TLPS3"), strings.HasPrefix(code.String(), "TLPS4"):
+		return PhaseResolution
+	case strings.HasPrefix(code.String(), "TLPS5"):
+		return PhaseInference
+	case strings.HasPrefix(code.String(), "TLPS6"), strings.HasPrefix(code.String(), "TLPS7"):
+		return PhaseValidation
+	case strings.HasPrefix(code.String(), "TLPS8"), strings.HasPrefix(code.String(), "TLPS9"):
+		return PhaseEncoding
+	default:
+		return PhaseSyntax
+	}
 }
 
 func resolverPhase(phase resolver.Phase) DiagnosticPhase {
@@ -973,7 +1057,7 @@ func resolverPhase(phase resolver.Phase) DiagnosticPhase {
 	case resolver.PhaseValidation:
 		return PhaseValidation
 	case resolver.PhaseBudget:
-		return PhaseValidation
+		return PhaseResolution
 	default:
 		return ""
 	}

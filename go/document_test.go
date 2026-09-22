@@ -1,8 +1,10 @@
 package tlps
 
 import (
+	"bytes"
 	"errors"
 	"reflect"
+	"sync"
 	"testing"
 )
 
@@ -325,4 +327,217 @@ func docValueEqual(t *testing.T, left, right string) bool {
 		t.Fatal(err)
 	}
 	return a.Value("x").Equal(b.Value("x"))
+}
+
+func TestFailedParsingAndValidationDoNotPublishDocuments(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		source string
+	}{
+		{name: "syntax", source: `const value = ;`},
+		{name: "validation", source: `const first = 1; const second = missing;`},
+		{name: "limit", source: `const value = 1;`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			limits := DefaultLimits()
+			if test.name == "limit" {
+				limits.MaxTokens = 1
+			}
+			document, err := ParseWithLimits([]byte(test.source), limits)
+			if err == nil {
+				t.Fatal("failed input was accepted")
+			}
+			if document != nil {
+				t.Fatal("failed input published a partial document")
+			}
+			if test.name != "limit" {
+				destination := map[string]any{"sentinel": Number("7")}
+				if err := Unmarshal([]byte(test.source), &destination); err == nil {
+					t.Fatal("failed input decoded successfully")
+				}
+				if len(destination) != 1 || destination["sentinel"] != Number("7") {
+					t.Fatalf("destination changed after parse failure: %#v", destination)
+				}
+			}
+		})
+	}
+}
+
+func TestConversionFailureUsesAcceptedDestinationMutationPolicy(t *testing.T) {
+	document, err := Parse([]byte(`const first = 1; const second = "not an integer";`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type destination struct {
+		First  int `tlps:"first"`
+		Second int `tlps:"second"`
+	}
+	value := destination{First: 7, Second: 9}
+	if err := document.Decode(&value); err == nil {
+		t.Fatal("conversion failure was not reported")
+	}
+	if value.First != 1 || value.Second != 9 {
+		t.Fatalf("struct destination after conversion failure = %#v, want accepted prefix mutation", value)
+	}
+
+	mapValue := map[string]int{"preserved": 7}
+	if err := document.Decode(&mapValue); err == nil {
+		t.Fatal("map conversion failure was not reported")
+	}
+	if mapValue["first"] != 1 || mapValue["preserved"] != 7 {
+		t.Fatalf("map destination after conversion failure = %#v, want accepted prefix mutation", mapValue)
+	}
+}
+
+func TestPublishedViewsDefensivelyExposeSlicesTypesMapsAndOrigins(t *testing.T) {
+	document, err := Parse([]byte(`type Choice = string | number; struct Item { name: string = "default"; choice: Choice } const first = Item{name = "one", choice = "text"}; const second = first;`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	names := document.Names()
+	names[0] = "changed"
+	if document.Names()[0] != "first" {
+		t.Fatal("Document.Names exposed mutable storage")
+	}
+	declarations := document.Declarations()
+	declarations[0] = nil
+	if document.Declarations()[0] == nil {
+		t.Fatal("Document.Declarations exposed mutable storage")
+	}
+	rootKeys := document.Root().Keys()
+	rootKeys[0] = "changed"
+	if document.Root().Keys()[0] != "first" {
+		t.Fatal("Document.Root exposed mutable key storage")
+	}
+
+	schema := document.Schema()
+	schemaDeclarations := schema.Declarations()
+	schemaDeclarations[0] = nil
+	if schema.Declarations()[0] == nil {
+		t.Fatal("Schema.Declarations exposed mutable storage")
+	}
+	types := schema.Types()
+	types[0] = nil
+	if schema.Types()[0] == nil {
+		t.Fatal("Schema.Types exposed mutable storage")
+	}
+	choice := schema.Lookup("Choice")
+	branches := choice.Branches()
+	branches[0] = nil
+	if choice.Branches()[0] == nil {
+		t.Fatal("Type.Branches exposed mutable storage")
+	}
+	categories := choice.Categories()
+	categories[0] = "changed"
+	if choice.Categories()[0] == "changed" {
+		t.Fatal("Type.Categories exposed mutable storage")
+	}
+	identityChain := choice.IdentityChain()
+	identityChain[0] = nil
+	if choice.IdentityChain()[0] == nil {
+		t.Fatal("Type.IdentityChain exposed mutable storage")
+	}
+
+	item := schema.Declaration("Item")
+	dependencies := schema.Declaration("second").Dependencies()
+	if len(dependencies) != 1 || dependencies[0] != "first" {
+		t.Fatalf("reference dependencies = %#v", dependencies)
+	}
+	dependencies[0] = "changed"
+	if schema.Declaration("second").Dependencies()[0] != "first" {
+		t.Fatal("Declaration.Dependencies exposed mutable storage")
+	}
+	fields := item.Struct().Fields()
+	fields[0] = nil
+	if item.Struct().Fields()[0] == nil {
+		t.Fatal("StructSchema.Fields exposed mutable storage")
+	}
+	fieldType := item.Struct().Fields()[0].Type()
+	if fieldType == nil || fieldType.String() != "string" {
+		t.Fatalf("field type = %v", fieldType)
+	}
+
+	first := document.Value("first")
+	keys := first.Keys()
+	keys[0] = "changed"
+	if first.Keys()[0] != "name" {
+		t.Fatal("Value.Keys exposed mutable storage")
+	}
+	children := first.Children()
+	children[0] = nil
+	if first.Children()[0] == nil {
+		t.Fatal("Value.Children exposed mutable storage")
+	}
+	origin := schema.Declaration("second").Value().Origin()
+	if origin != "const reference" || schema.Declaration("second").Value().Origin() != origin {
+		t.Fatalf("reference origin = %q", origin)
+	}
+
+	var firstRoot map[string]any
+	if err := document.Decode(&firstRoot); err != nil {
+		t.Fatal(err)
+	}
+	firstRoot["first"].(map[string]any)["name"] = "changed"
+	var secondRoot map[string]any
+	if err := document.Decode(&secondRoot); err != nil {
+		t.Fatal(err)
+	}
+	if secondRoot["first"].(map[string]any)["name"] != "one" {
+		t.Fatal("decoded maps exposed shared mutable document storage")
+	}
+}
+
+func TestConcurrentDocumentReadsEncodesAndConversionsAreStable(t *testing.T) {
+	document, err := Parse([]byte(`type Choice = string | number; struct Item { name: string = "default"; choice: Choice } const first = Item{name = "one", choice = "text"}; const second = first;`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := document.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	type item struct {
+		Name   string `tlps:"name"`
+		Choice string `tlps:"choice"`
+	}
+	const workers = 8
+	const iterations = 20
+	errorsCh := make(chan error, workers)
+	var group sync.WaitGroup
+	group.Add(workers)
+	for worker := 0; worker < workers; worker++ {
+		go func() {
+			defer group.Done()
+			for iteration := 0; iteration < iterations; iteration++ {
+				data, err := document.Marshal()
+				if err != nil {
+					errorsCh <- err
+					return
+				}
+				if !bytes.Equal(data, want) {
+					errorsCh <- errors.New("concurrent document encoding changed bytes")
+					return
+				}
+				if document.Schema().Lookup("Choice").String() != "Choice" || document.Value("first").Keys()[0] != "name" {
+					errorsCh <- errors.New("concurrent introspection changed published metadata")
+					return
+				}
+				var decoded item
+				if err := document.DecodeNamed("first", &decoded); err != nil {
+					errorsCh <- err
+					return
+				}
+				if decoded.Name != "one" || decoded.Choice != "text" {
+					errorsCh <- errors.New("concurrent conversion changed decoded values")
+					return
+				}
+			}
+		}()
+	}
+	group.Wait()
+	close(errorsCh)
+	for err := range errorsCh {
+		t.Fatal(err)
+	}
 }

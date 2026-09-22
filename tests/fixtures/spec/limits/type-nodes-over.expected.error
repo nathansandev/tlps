@@ -1,4 +1,9 @@
 category=resource-limit
-offset=23
+code=TLPS7001
+phase=resolution
+offset=19
+end_offset=30
 line=1
-column=24
+column=20
+end_line=1
+end_column=31

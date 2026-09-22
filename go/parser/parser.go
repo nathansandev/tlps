@@ -16,10 +16,12 @@ type Parser struct {
 	tokens []lexer.Token
 	pos    int
 
-	diagnostics []Diagnostic
-	nodeCount   int
-	nodeBudget  int
-	stopped     bool
+	diagnostics          []Diagnostic
+	diagnosticLimit      int
+	diagnosticsTruncated bool
+	nodeCount             int
+	nodeBudget            int
+	stopped                bool
 }
 
 // Parse scans src and returns a complete CST. The tree always reconstructs
@@ -37,13 +39,25 @@ func ParseString(s string) *Tree {
 // tokens must be the ordered lossless stream ending with KindEOF. The slice is
 // retained by the tree; callers must not mutate it afterward.
 func ParseTokens(src []byte, tokens []lexer.Token) *Tree {
+	return parseTokensWithDiagnosticLimit(src, tokens, 0)
+}
+
+// ParseTokensWithDiagnosticLimit builds a CST while retaining at most the
+// configured number of diagnostics plus one truncation record. A non-positive
+// limit preserves the unbounded stage API behavior.
+func ParseTokensWithDiagnosticLimit(src []byte, tokens []lexer.Token, maxDiagnostics int) *Tree {
+	return parseTokensWithDiagnosticLimit(src, tokens, maxDiagnostics)
+}
+
+func parseTokensWithDiagnosticLimit(src []byte, tokens []lexer.Token, maxDiagnostics int) *Tree {
 	if tokens == nil {
 		tokens = lexer.Scan(src)
 	}
 	p := &Parser{
-		src:        src,
-		tokens:     tokens,
-		nodeBudget: nodeBudgetFor(src, tokens),
+		src:              src,
+		tokens:          tokens,
+		diagnosticLimit: maxDiagnostics,
+		nodeBudget:      nodeBudgetFor(src, tokens),
 	}
 	root := p.parseDocument()
 	return &Tree{
@@ -57,7 +71,7 @@ func ParseTokens(src []byte, tokens []lexer.Token) *Tree {
 func nodeBudgetFor(src []byte, tokens []lexer.Token) int {
 	// Bound node creation by input size. Each token may expand into a small
 	// constant number of interior nodes under recovery; keep headroom without
-	// introducing a separate plan-075 limit class.
+	// adding a second resource-limit category.
 	n := len(tokens)*8 + len(src) + 64
 	if n < 256 {
 		n = 256
@@ -879,7 +893,7 @@ func (p *Parser) leafTriviaForced() *Node {
 	n := p.makeLeaf(KindTrivia, tok, idx)
 	if tok.HasError() {
 		n.Err = tok.Err
-		p.note(tokenErrorSpan(tok), tok.Err)
+		p.noteToken(tokenErrorSpan(tok), tok.Err, tok)
 	}
 	return n
 }
@@ -899,7 +913,7 @@ func (p *Parser) leafTokenForced() *Node {
 	n := p.makeLeaf(kind, tok, idx)
 	if tok.HasError() {
 		n.Err = tok.Err
-		p.note(tokenErrorSpan(tok), tok.Err)
+		p.noteToken(tokenErrorSpan(tok), tok.Err, tok)
 	}
 	return n
 }
@@ -987,11 +1001,50 @@ func (p *Parser) insertionSpan() lexer.Span {
 }
 
 func (p *Parser) note(span lexer.Span, msg string) {
+	p.noteWithCode(span, msg, lexer.DiagnosticCodeForError(msg), lexer.DiagnosticPhaseForError(msg))
+}
+
+func (p *Parser) noteToken(span lexer.Span, msg string, token lexer.Token) {
+	code := lexer.DiagnosticCodeForError(msg)
+	phase := lexer.DiagnosticPhaseForError(msg)
+	if token.Kind == lexer.KindError && (token.Text == "+" || token.Text == ".") {
+		code = "TLPS1014"
+		phase = "lexical"
+	}
+	p.noteWithCode(span, msg, code, phase)
+}
+
+func (p *Parser) noteWithCode(span lexer.Span, msg, code, phase string) {
 	if msg == "" {
 		return
 	}
-	p.diagnostics = append(p.diagnostics, Diagnostic{Span: span, Message: msg})
+	if p.diagnosticsTruncated {
+		return
+	}
+	if p.diagnosticLimit > 0 && len(p.diagnostics) >= p.diagnosticLimit {
+		p.diagnostics = append(p.diagnostics, Diagnostic{
+			Span:    span,
+			Message: diagnosticTruncatedMessage,
+			Code:    diagnosticTruncatedCode,
+			Phase:   phase,
+			Origin:  "parser",
+		})
+		p.diagnosticsTruncated = true
+		return
+	}
+	p.diagnostics = append(p.diagnostics, Diagnostic{
+		Span:    span,
+		Message: msg,
+		Code:    code,
+		Phase:   phase,
+		Origin:  "parser",
+	})
 }
+
+const (
+	diagnosticTruncatedCode    = "TLPS9001"
+	diagnosticTruncatedMessage = "diagnostic limit reached; further diagnostics suppressed"
+)
 
 // recoverUntil retains tokens under an error node until the next significant
 // token satisfies sync, or EOF. Consumes at least one significant token when

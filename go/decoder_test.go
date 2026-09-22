@@ -1129,6 +1129,53 @@ func TestNamedDecodeRetainsNestedPositions(t *testing.T) {
 	}
 }
 
+func TestDecodeDiagnosticRetainsValueSpanAndEscapedPath(t *testing.T) {
+	doc, err := Parse([]byte(`const config = {"a/b~c": 256};`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var target struct {
+		Value uint8 `tlps:"value"`
+	}
+	err = doc.DecodeNamed("config", &target)
+	if err == nil {
+		t.Fatal("expected unknown-field conversion error")
+	}
+	diagnostic, ok := DiagnosticOf(err)
+	if !ok {
+		t.Fatalf("missing diagnostic: %v", err)
+	}
+	if diagnostic.Code != CodeInvalidObjectKey || diagnostic.Phase != PhaseConversion || diagnostic.Path != "/values/config/a~1b~0c" {
+		t.Fatalf("diagnostic metadata = %#v", diagnostic)
+	}
+	keyStart := strings.Index(doc.source, `"a/b~c"`)
+	if diagnostic.PrimarySpan.Start.Offset != keyStart || diagnostic.PrimarySpan.End.Offset != keyStart+len(`"a/b~c"`) {
+		t.Fatalf("diagnostic span = %#v, want quoted key span", diagnostic.PrimarySpan)
+	}
+}
+
+func TestDecodeNumericDiagnosticRetainsLexemeSpan(t *testing.T) {
+	doc, err := Parse([]byte(`const config = {value: 256};`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var target struct {
+		Value uint8 `tlps:"value"`
+	}
+	err = doc.DecodeNamed("config", &target)
+	if err == nil || !errors.Is(err, ErrNumericRange) {
+		t.Fatalf("DecodeNamed error = %v, want numeric range", err)
+	}
+	diagnostic, ok := DiagnosticOf(err)
+	if !ok || diagnostic.Code != CodeNumericRange || diagnostic.Phase != PhaseConversion {
+		t.Fatalf("diagnostic metadata = %#v", diagnostic)
+	}
+	start := strings.Index(doc.source, "256")
+	if diagnostic.PrimarySpan.Start.Offset != start || diagnostic.PrimarySpan.End.Offset != start+3 {
+		t.Fatalf("numeric diagnostic span = %#v, want %d:%d", diagnostic.PrimarySpan, start, start+3)
+	}
+}
+
 func TestDefaultDecodeRetainsNestedTypePosition(t *testing.T) {
 	doc, err := Parse([]byte("const config = {\n  nested: {\n    value: \"wrong\"\n  }\n};\ndefault config;"))
 	if err != nil {
@@ -1159,6 +1206,19 @@ func TestNestedDestinationMapKeyTypeReturnsDecodeError(t *testing.T) {
 	}
 	if !strings.HasPrefix(err.Error(), "tlps: 1:") {
 		t.Fatalf("DecodeNamed error = %v, want source position", err)
+	}
+}
+
+func TestDecodeErrorsPreserveEveryMatchingCause(t *testing.T) {
+	first := decodeError{msg: "first", code: CodeTypeMismatch, phase: PhaseConversion, cause: ErrTypeMismatch}
+	second := decodeError{msg: "second", code: CodeNumericRange, phase: PhaseConversion, cause: ErrNumericRange}
+	aggregated := decodeErrors{first, second}
+	if !errors.Is(aggregated, ErrTypeMismatch) || !errors.Is(aggregated, ErrNumericRange) {
+		t.Fatal("aggregated diagnostics did not expose every matching cause")
+	}
+	diagnostics := aggregated.Diagnostics()
+	if len(diagnostics) != 2 || diagnostics[0].Code != CodeTypeMismatch || diagnostics[1].Code != CodeNumericRange {
+		t.Fatalf("aggregated diagnostics = %#v", diagnostics)
 	}
 }
 

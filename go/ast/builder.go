@@ -15,8 +15,10 @@ import (
 // and scanner problems are preserved on nodes and in Document.Diagnostics for
 // later resolver rejection.
 type Builder struct {
-	doc  *Document
-	errs bool
+	doc                  *Document
+	errs                 bool
+	diagnosticLimit      int
+	diagnosticsTruncated bool
 }
 
 // NewBuilder returns a ready AST builder.
@@ -24,9 +26,22 @@ func NewBuilder() *Builder {
 	return &Builder{}
 }
 
+// NewBuilderWithDiagnosticLimit returns a builder with a bounded diagnostic
+// accumulator. The limit counts retained diagnostics before one truncation
+// record, and a non-positive value preserves unbounded accumulation.
+func NewBuilderWithDiagnosticLimit(maxDiagnostics int) *Builder {
+	return &Builder{diagnosticLimit: maxDiagnostics}
+}
+
 // Build lowers tree into an unresolved Document.
 func Build(tree *parser.Tree) (*Document, error) {
 	return NewBuilder().Build(tree)
+}
+
+// BuildWithDiagnosticLimit lowers a tree while bounding diagnostic
+// accumulation at the supplied limit plus one truncation record.
+func BuildWithDiagnosticLimit(tree *parser.Tree, maxDiagnostics int) (*Document, error) {
+	return NewBuilderWithDiagnosticLimit(maxDiagnostics).Build(tree)
 }
 
 // Build lowers tree into an unresolved Document.
@@ -42,10 +57,11 @@ func (b *Builder) Build(tree *parser.Tree) (*Document, error) {
 		Source: tree.Source,
 	}
 	b.errs = false
+	b.diagnosticsTruncated = false
 
 	// Mirror parser diagnostics first so provenance order stays close to the CST.
 	for _, d := range tree.Diagnostics {
-		b.addDiag(d.Span, d.Message)
+		b.addDiag(d.Span, d.Message, d.Code, d.Phase, d.Origin)
 	}
 
 	for _, child := range tree.Root.Children {
@@ -85,13 +101,59 @@ func (b *Builder) Build(tree *parser.Tree) (*Document, error) {
 	return b.doc, nil
 }
 
-func (b *Builder) addDiag(span lexer.Span, msg string) {
+func (b *Builder) addDiag(span lexer.Span, msg string, metadata ...string) {
 	if msg == "" {
 		return
 	}
-	b.doc.Diagnostics = append(b.doc.Diagnostics, Diagnostic{Span: span, Message: msg})
+	code, phase, origin := "", "", "builder"
+	if len(metadata) > 0 {
+		code = metadata[0]
+	}
+	if len(metadata) > 1 {
+		phase = metadata[1]
+	}
+	if len(metadata) > 2 {
+		origin = metadata[2]
+	}
+	if code == "" {
+		code = lexer.DiagnosticCodeForError(msg)
+	}
+	if phase == "" {
+		phase = lexer.DiagnosticPhaseForError(msg)
+	}
+	if b.diagnosticsTruncated {
+		return
+	}
+	if code == diagnosticTruncatedCode || msg == diagnosticTruncatedMessage {
+		code = diagnosticTruncatedCode
+		if phase == "" {
+			phase = "syntax"
+		}
+		b.doc.Diagnostics = append(b.doc.Diagnostics, Diagnostic{Span: span, Message: msg, Code: code, Phase: phase, Origin: origin})
+		b.diagnosticsTruncated = true
+		b.errs = true
+		return
+	}
+	if b.diagnosticLimit > 0 && len(b.doc.Diagnostics) >= b.diagnosticLimit {
+		b.doc.Diagnostics = append(b.doc.Diagnostics, Diagnostic{
+			Span:    span,
+			Message: diagnosticTruncatedMessage,
+			Code:    diagnosticTruncatedCode,
+			Phase:   phase,
+			Origin:  "builder",
+		})
+		b.diagnosticsTruncated = true
+		b.errs = true
+		return
+	}
+	b.doc.Diagnostics = append(b.doc.Diagnostics, Diagnostic{Span: span, Message: msg, Code: code, Phase: phase, Origin: origin})
 	b.errs = true
 }
+
+const (
+	diagnosticTruncatedCode    = "TLPS9001"
+	diagnosticTruncatedMessage = "diagnostic limit reached; further diagnostics suppressed"
+)
 
 // noteNode records that a CST error or missing node was observed. Parser
 // diagnostics for the same nodes are already mirrored from tree.Diagnostics;

@@ -1,0 +1,7 @@
+category=resource-limit
+code=TLPS7001
+phase=syntax
+path=/values/value
+offset=14
+line=1
+column=15

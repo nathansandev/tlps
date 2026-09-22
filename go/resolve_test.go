@@ -1,11 +1,13 @@
 package tlps
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/nathansandev/tlps/go/lexer"
+	"github.com/nathansandev/tlps/go/resolver"
 )
 
 func TestResolvePipelineMaterializesDocumentAndMetadata(t *testing.T) {
@@ -88,6 +90,27 @@ func TestResolvePipelineMaterializesEnumsAndUnions(t *testing.T) {
 	choice := document.Schema().Lookup("Choice")
 	if choice == nil || choice.Kind() != TypeUnion || len(choice.Branches()) != 2 || choice.Branches()[0] != BuiltinType("string") || choice.Branches()[1] != BuiltinType("number") {
 		t.Fatalf("union materialization = %#v", choice)
+	}
+}
+
+func TestResolvePipelinePropagatesDiscriminatorRequirementThroughAliases(t *testing.T) {
+	source := `type TextMap = map<string>; type NumberMap = map<number>; type Choice = TextMap | NumberMap; type Alias = Choice; const choice: Alias = {"$type": "TextMap", key: "value"};`
+	document, err := Parse([]byte(source))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	choice := document.Schema().Lookup("Choice")
+	alias := document.Schema().Lookup("Alias")
+	if choice == nil || alias == nil || !choice.RequiresDiscriminator() || !alias.RequiresDiscriminator() {
+		t.Fatalf("discriminator metadata = choice=%v alias=%v", choice, alias)
+	}
+	if alias.DiscriminatorKey() != "$type" {
+		t.Fatalf("alias discriminator key = %q, want $type", alias.DiscriminatorKey())
+	}
+
+	invalid := strings.Replace(source, `{"$type": "TextMap", key: "value"}`, `{key: "value"}`, 1)
+	if _, err := Parse([]byte(invalid)); err == nil || !errors.Is(err, ErrInvalidDiscriminator) {
+		t.Fatalf("missing discriminator error = %v", err)
 	}
 }
 
@@ -227,5 +250,66 @@ func TestLayeredPipelineStringDiagnosticUsesOffendingByte(t *testing.T) {
 	want := strings.Index(source, `"`)
 	if diagnostic.PrimarySpan.Start.Offset != want {
 		t.Fatalf("diagnostic offset=%d want %d (opening quote per spec fixtures)", diagnostic.PrimarySpan.Start.Offset, want)
+	}
+}
+
+func TestLayeredPipelineCarriesTypedLexicalMetadata(t *testing.T) {
+	source := "const value = \"\\q\";"
+	_, err := ParseWithLimits([]byte(source), DefaultLimits())
+	if err == nil {
+		t.Fatal("expected lexical diagnostic")
+	}
+	diagnostic, ok := DiagnosticOf(err)
+	if !ok || diagnostic.Code != CodeUnknownEscape || diagnostic.Phase != PhaseLexical || diagnostic.Origin == "" {
+		t.Fatalf("diagnostic metadata = %#v", diagnostic)
+	}
+	quote := strings.IndexByte(source, '"')
+	if diagnostic.PrimarySpan.Start.Offset != quote || diagnostic.PrimarySpan.End.Offset != quote+1 {
+		t.Fatalf("lexical span = %#v, want opening quote point", diagnostic.PrimarySpan)
+	}
+}
+
+func TestRootTruncationDiagnosticPreservesCauseAndPosition(t *testing.T) {
+	err := newLayeredDiagnosticError([]byte("const x = 1;"), []resolverDiagnostic{
+		{kind: resolver.DiagMalformed, phase: resolver.PhaseSyntax, message: "first", span: lexer.Span{Start: 0, End: 1}, pos: lexer.Position{Line: 1, Column: 1, Offset: 0}},
+		{kind: resolver.DiagDiagnosticTruncated, phase: resolver.PhaseSyntax, message: "suppressed", span: lexer.Span{Start: 10, End: 10}, pos: lexer.Position{Line: 1, Column: 11, Offset: 10}, code: CodeDiagnosticTruncated},
+	})
+	diagnostics := Diagnostics(err)
+	if len(diagnostics) != 2 || !diagnostics[1].IsTruncation() || diagnostics[1].PrimarySpan.Start.Offset != 10 {
+		t.Fatalf("diagnostics = %#v", diagnostics)
+	}
+	if !errors.Is(err, ErrDiagnosticLimit) {
+		t.Fatal("truncation cause was not preserved through layered diagnostics")
+	}
+}
+
+func TestLayeredDiagnosticsPreserveDiscoveryOrderAndSelectPrimarySeparately(t *testing.T) {
+	err := newLayeredDiagnosticError([]byte("bad input"), []resolverDiagnostic{
+		{kind: resolver.DiagMalformed, phase: resolver.PhaseSyntax, message: "expected declaration", span: lexer.Span{Start: 0, End: 1}},
+		{kind: resolver.DiagMalformed, phase: resolver.PhaseSyntax, message: "byte order mark is not allowed", span: lexer.Span{Start: 4, End: 5}},
+	})
+	diagnostics := Diagnostics(err)
+	if len(diagnostics) != 2 || diagnostics[0].PrimarySpan.Start.Offset != 0 || diagnostics[1].PrimarySpan.Start.Offset != 4 {
+		t.Fatalf("diagnostic order = %#v, want discovery order", diagnostics)
+	}
+	primary, ok := DiagnosticOf(err)
+	if !ok || primary.PrimarySpan.Start.Offset != 4 {
+		t.Fatalf("primary diagnostic = %#v, want preferred primary without reordering", primary)
+	}
+}
+
+func TestRootNumericDiagnosticUsesOriginalLexemeSpan(t *testing.T) {
+	source := "const x: uint8 = 256;"
+	_, err := Parse([]byte(source))
+	if err == nil {
+		t.Fatal("expected numeric range diagnostic")
+	}
+	diagnostic, ok := DiagnosticOf(err)
+	if !ok || diagnostic.Code != CodeNumericRange || diagnostic.Phase != PhaseValidation || !errors.Is(err, ErrNumericRange) {
+		t.Fatalf("diagnostic = %#v, err=%v", diagnostic, err)
+	}
+	start := strings.Index(source, "256")
+	if diagnostic.PrimarySpan.Start.Offset != start || diagnostic.PrimarySpan.End.Offset != start+3 {
+		t.Fatalf("numeric span = %#v, want %d:%d", diagnostic.PrimarySpan, start, start+3)
 	}
 }

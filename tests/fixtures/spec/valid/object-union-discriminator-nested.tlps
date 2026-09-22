@@ -1,0 +1,5 @@
+type Strings = map<string>;
+type Numbers = map<number>;
+type Inner = Strings | Numbers;
+type Value = Inner | bool;
+const value: Value = {"$type": "Numbers", count: 7};

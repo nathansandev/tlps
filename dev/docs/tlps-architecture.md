@@ -1,17 +1,19 @@
 # TLPS Syntax Architecture (CST and AST)
 
-Status: Accepted (approved by plan 025, 2026-09-15; layout amended 2026-09-15 to top-level stage directories)
+Status: Accepted (internal syntax architecture contract; top-level stage directory layout)
 
 ## Purpose
 
 This document is the single normative reference for the internal syntax
-architecture of every TLPS implementation (Go, C, C++, Rust). Implementation
-plans 071, 110, 120, and 130 read this document and follow it. It is an
-implementation detail: it is not user documentation, it is not part of the
-public API, and it is not part of the C ABI.
+architecture of every TLPS implementation (Go, C, C++, Rust). The active
+native plans (100, 110, 120, 130) and their runner plans (111, 121, 131)
+read this document and follow it. It is an implementation detail: it is not
+user documentation, it is not part of the public API, and it is not part of
+the C ABI.
 
-This document is produced and approved by plan 025. The plan file itself is
-only the work order and is archived when this document is accepted.
+The language authority is `docs/tlps-language-specification.md`. This
+document governs internal syntax architecture only; it never defines
+language semantics.
 
 ## The pipeline
 
@@ -27,7 +29,15 @@ source bytes
     -> name and type resolution
     -> type inference and semantic validation
     -> immutable semantic Document
-    -> canonical encoding and native conversion
+```
+
+The semantic `Document` is the sole input to the document consumers, so
+encoding and native conversion never touch the syntax trees:
+
+```text
+semantic Document
+    -> canonical encoding
+    -> native conversion
 ```
 
 The layers give CST and AST one precise meaning each, separate source syntax
@@ -100,10 +110,9 @@ command, or public syntax API is introduced by this document.
   defaults, optional absence versus explicit null, struct/enum/union identity,
   forced extras, and validated exact numbers.
 - The published semantic `Document` (and its schema, declaration, type, and
-  value views) remains the only public model in every implementation. The
-  current internal Go value node is a semantic value record, not a parse
-  tree; under this decision its type is named accordingly (`valueRecord`), with
-  no semantic change.
+  value views) remains the only public model in every implementation.
+  Internal semantic value records describe values, not parse trees, and a
+  published document never retains syntax nodes.
 
 ## CST retention and visibility
 
@@ -127,7 +136,7 @@ are shared; the code is not.
 
 | Language | Style authority | Layout |
 |---|---|---|
-| Go | Go standard (gofmt, effective Go) | Stage packages at `go/` top level: `go/lexer` (`Lexer`, `Token`, `Kind`, source scanning), `go/parser` (`Tree`, `Node` CST types, error-tolerant `Parser` with recovery), `go/ast` (`Document`, `Declaration`, `TypeExpr`, `Value`, `Builder` unresolved AST types), `go/resolver` (`Resolve`, `Infer`, `Validate`); root package `tlps` is the main API and semantic model, keeps `valueRecord` unexported |
+| Go | Go standard (gofmt, effective Go) | Stage packages at `go/` top level: `go/lexer` (`Scanner`, `Token`, `Kind`, `Position`, `Span`, source scanning), `go/parser` (`Tree`, `Node`, `NodeKind` CST types, error-tolerant `Parser` with recovery), `go/ast` (`Document`, `Declaration`, `TypeExpr`, `Value`, `Builder` unresolved AST types), `go/resolver` (`Resolve` plus resolver-owned result and DTO types); root package `tlps` is the main API and semantic model and keeps the semantic value record unexported |
 | C | DStyle-C (`/part/repos/vx/dstyle/DStyle-C.md`; C17, Allman, PascalCase, `Module_Function`) | Stage directories at `c/` top level: `c/lexer/` (`Source_*`, `Lexer_*`, `Token_*`), `c/parser/` (`Cst_*`, `Parser_*`, `Recovery_*`), `c/ast/` (`Ast_*`, `AstBuilder_*`), `c/resolver/` (`Resolve_*`, `Infer_*`, `Validate_*`); top-level model files (`document.c`, `value.c`, `schema.c`, `number.c`, `encode.c`, `convert.c`, `diagnostic.c`, `limits.c`, `abi.c`, `version.c`, `internal.h`, `allocator.c`, `arena.c`) implement the public ABI in `c/include/tlps/` |
 | C++ | DStyle-Cpp (`/part/repos/vx/dstyle/DStyle-Cpp.md`; C++20, namespace `tlps`, PascalCase, `m_`/`s_`/`k_`) | Stage directories at `cpp/` top level: `cpp/lexer/` (`Lexer`, `Token`, `Source`), `cpp/parser/` (`Cst`, `Parser`, `Recovery`), `cpp/ast/` (`Ast`, `AstBuilder`), `cpp/resolver/` (`Resolver`, `Validator`); top-level model files (`storage.*`, `builder.*`, `schema.*`, `number.*`, `document.*`, `value.*`, `encode.*`, `diagnostic.*`, `limits.*`) implement the public headers in `cpp/include/tlps/` |
 | Rust | Rust standard (rustfmt defaults, snake_case, `#![forbid(unsafe_code)]`) | Stage modules at `rust/src/` top level: `rust/src/lexer/` (`source.rs`, `lexer.rs`, `token.rs`), `rust/src/parser/` (`cst.rs`, `parser.rs`), `rust/src/ast/` (`ast.rs`, `builder.rs`), `rust/src/resolver/` (`resolve.rs`, `validate.rs`); top-level modules (`lib.rs` main API, `types.rs`, `document.rs`, `value.rs`, `number.rs`, `encode.rs`, `writer.rs`, `convert.rs`, `error.rs`, `span.rs`, `limits.rs`) |
@@ -148,21 +157,42 @@ Rules:
   tables, or node layouts. Only the shared specification, fixtures, and this
   document are shared inputs.
 - Exact file layout inside each stage is owned by its implementation plan
-  (071, 110, 120, 130), constrained by this table.
+  (110, 120, 130), constrained by this table. The Go layout follows the
+  completed plan 071.
 
-## Adoption rules
+## Current implementation status
+
+- Go: implemented. Public parsing routes through the layered pipeline in
+  the root `tlps` package (`resolvePipeline`): `go/lexer` (lossless
+  scanner), `go/parser` (error-tolerant CST), `go/ast` (unresolved AST
+  builder), and `go/resolver` (semantic resolution), publishing the
+  immutable `Document`. The former `go/token` package is removed; token
+  kinds, spans, and source positions live in `go/lexer`.
+- C: `c/` contains build scaffolding only (`CMakeLists.txt`,
+  `README.md`). The public ABI headers (plan 100) and the stage layout
+  (plan 110) are pending.
+- C++: `cpp/` contains build scaffolding only (`CMakeLists.txt`,
+  `README.md`). The stage layout is the target of plan 120.
+- Rust: no crate is present. The stage layout is the target of plan 130.
+
+The completed Go plans (071 through 076) satisfied their adoption rows and
+are archived under `dev/archive/plans/`.
+
+## Consumer requirements
 
 | Consumer | Adoption required |
 |---|---|
-| Plan 071 (Go alignment) | Build `go/lexer`, `go/parser`, `go/ast`, and `go/resolver` as top-level packages (folding `go/token` into `go/lexer`); route public parsing through the pipeline; rename the internal semantic value record; keep the root `tlps` package as the unchanged public API. |
-| Plan 073 (Go canonical encoding) | Encode from the semantic document model only; the CST is not an encoding input and no formatter is introduced. |
-| Plan 074 (Go diagnostics) | Lexical and syntax records originate from the lossless lexer and CST parser; recovery and synchronization points are CST parser recovery points. |
-| Plan 075 (Go resource limits) | Transient syntax-tree construction is bounded by existing input and token limits; no published document retains syntax memory. |
-| Plan 076 (Go hardening) | Replay the syntax-layer invariants (byte-exact reconstruction, bounded recovery) carried from plan 071 without redefining them. |
 | Plan 100 (C ABI) | CST and AST structures are private C implementation details and never part of the ABI surface. |
 | Plans 110, 120, 130 (C, C++, Rust) | Implement the complete pipeline from scratch in their own language and style; add byte-exact CST reconstruction and unresolved-AST tests. |
 | Plans 111, 121, 131 (native runners) | When harnesses drive internal syntax entry points, assert byte-exact CST reconstruction and bounded recovery during replay. |
 | Plan 160 (release verification) | Consume carried syntax-layer invariant evidence from each implementation; verify independence of syntax-layer code. |
+
+Invariants carried from the completed Go work bind every implementation:
+encoding operates on the semantic document model only and the CST is never
+an encoding input; lexical and syntax diagnostics originate from the
+lossless lexer and CST parser; transient syntax-tree construction is
+bounded by the existing input and token limits; and no published document
+retains syntax memory.
 
 ## Verification
 
@@ -176,4 +206,4 @@ Implementing plans verify the invariants through their own tests:
 - no syntax-tree retention by a published semantic document;
 - independence of syntax-layer source across implementations.
 
-Last reviewed: 2026-09-15
+Last reviewed: 2026-09-22

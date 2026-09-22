@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	tlps "github.com/nathansandev/tlps/go"
+	"github.com/nathansandev/tlps/go/lexer"
 )
 
 type category string
@@ -28,6 +29,7 @@ const (
 
 const (
 	semanticVersion       = "v0.3.0"
+	discriminatorVersion  = "v0.4.0"
 	expectedValuesSuffix  = ".expected.values"
 	expectedOutputSuffix  = ".expected.output"
 	expectedErrorSuffix   = ".expected.error"
@@ -61,9 +63,20 @@ type semanticRecord struct {
 
 type errorExpectation struct {
 	category string
+	code     string
+	severity string
+	phase    string
+	origin   string
 	offset   int
+	endOffset int
 	line     int
 	column   int
+	endLine  int
+	endColumn int
+	path     string
+	cause    string
+	related  string
+	fields   map[string]bool
 }
 
 func discover(root string) ([]testCase, error) {
@@ -77,12 +90,18 @@ func discover(root string) ([]testCase, error) {
 
 		sources := make(map[string]bool)
 		for _, entry := range entries {
-			if !entry.IsDir() && filepath.Ext(entry.Name()) == ".tlps" {
+			if entry.IsDir() {
+				return nil, fmt.Errorf("unsupported fixture entry %s", filepath.Join(string(category), entry.Name()))
+			}
+			if filepath.Ext(entry.Name()) == ".tlps" {
+				if err := requireRegularFixtureFile(filepath.Join(directory, entry.Name())); err != nil {
+					return nil, err
+				}
 				sources[strings.TrimSuffix(entry.Name(), ".tlps")] = true
 			}
 		}
 		for _, entry := range entries {
-			if entry.IsDir() || filepath.Ext(entry.Name()) == ".tlps" {
+			if filepath.Ext(entry.Name()) == ".tlps" {
 				continue
 			}
 			stem, ok := companionStem(entry.Name())
@@ -91,6 +110,9 @@ func discover(root string) ([]testCase, error) {
 			}
 			if !sources[stem] {
 				return nil, fmt.Errorf("%s has no source fixture", filepath.Join(string(category), entry.Name()))
+			}
+			if err := requireRegularFixtureFile(filepath.Join(directory, entry.Name())); err != nil {
+				return nil, err
 			}
 		}
 
@@ -140,27 +162,40 @@ func companionStem(name string) (string, bool) {
 }
 
 func validateCompanionFiles(fixture testCase) error {
+	present := make(map[string]bool)
+	for _, path := range []string{fixture.expectedValues, fixture.expectedError, fixture.expectedOutput, fixture.limits} {
+		if path == "" {
+			continue
+		}
+		exists, err := companionFilePresent(path)
+		if err != nil {
+			return err
+		}
+		present[path] = exists
+	}
+	has := func(path string) bool { return present[path] }
+
 	var required []string
 	switch fixture.category {
 	case valid:
 		required = []string{fixture.expectedValues}
-		if fileExists(fixture.expectedError) || fileExists(fixture.expectedOutput) || fileExists(fixture.limits) {
+		if has(fixture.expectedError) || has(fixture.expectedOutput) || has(fixture.limits) {
 			return fmt.Errorf("valid fixture %s has an unexpected companion file", fixture.name)
 		}
 	case invalid:
 		required = []string{fixture.expectedError}
-		if fileExists(fixture.expectedValues) || fileExists(fixture.expectedOutput) || fileExists(fixture.limits) {
+		if has(fixture.expectedValues) || has(fixture.expectedOutput) || has(fixture.limits) {
 			return fmt.Errorf("invalid fixture %s has an unexpected companion file", fixture.name)
 		}
 	case canonical:
 		required = []string{fixture.expectedValues, fixture.expectedOutput}
-		if fileExists(fixture.expectedError) || fileExists(fixture.limits) {
+		if has(fixture.expectedError) || has(fixture.limits) {
 			return fmt.Errorf("canonical fixture %s has an unexpected companion file", fixture.name)
 		}
 	case limits:
 		required = []string{fixture.limits}
-		expectedValuesExists := fileExists(fixture.expectedValues)
-		expectedErrorExists := fileExists(fixture.expectedError)
+		expectedValuesExists := has(fixture.expectedValues)
+		expectedErrorExists := has(fixture.expectedError)
 		if expectedValuesExists == expectedErrorExists {
 			return fmt.Errorf("%s must have exactly one semantic or error companion file", fixture.name)
 		}
@@ -184,8 +219,33 @@ func validateCompanionFiles(fixture testCase) error {
 }
 
 func fileExists(path string) bool {
+	exists, err := companionFilePresent(path)
+	return err == nil && exists
+}
+
+func requireRegularFixtureFile(path string) error {
 	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
+	if err != nil {
+		return fmt.Errorf("inspect fixture file %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("fixture path %s is not a regular file", path)
+	}
+	return nil
+}
+
+func companionFilePresent(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("inspect companion file %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return true, fmt.Errorf("companion path %s is not a regular file", path)
+	}
+	return true, nil
 }
 
 func run(fixture testCase) error {
@@ -242,6 +302,16 @@ func run(fixture testCase) error {
 	if !document.Equal(reparsed) {
 		return fmt.Errorf("canonical output is not semantically idempotent")
 	}
+	if err := compareDocumentSemantics(document, reparsed); err != nil {
+		return fmt.Errorf("canonical output changed typed or origin metadata: %w", err)
+	}
+	second, err := reparsed.Marshal()
+	if err != nil {
+		return fmt.Errorf("marshal reparsed canonical output: %w", err)
+	}
+	if !bytes.Equal(second, expected) {
+		return fmt.Errorf("reparsed canonical output differs from %s", filepath.Base(fixture.expectedOutput))
+	}
 	return nil
 }
 
@@ -254,23 +324,59 @@ func compareExpectedValues(path string, document *tlps.Document) error {
 	if err != nil {
 		return fmt.Errorf("build semantic records: %w", err)
 	}
+	return compareSemanticRecords(expected, actual, filepath.Base(path))
+}
+
+func compareDocumentSemantics(left, right *tlps.Document) error {
+	leftRecords, err := semanticRecords(left)
+	if err != nil {
+		return fmt.Errorf("build original semantic records: %w", err)
+	}
+	rightRecords, err := semanticRecords(right)
+	if err != nil {
+		return fmt.Errorf("build reparsed semantic records: %w", err)
+	}
+	leftRecords = canonicalComparisonRecords(leftRecords)
+	rightRecords = canonicalComparisonRecords(rightRecords)
+	return compareSemanticRecords(leftRecords, rightRecords, "canonical reparse")
+}
+
+func canonicalComparisonRecords(records []semanticRecord) []semanticRecord {
+	result := append([]semanticRecord(nil), records...)
+	for i, record := range result {
+		data, ok := record.data.(map[string]any)
+		if !ok {
+			continue
+		}
+		copy := make(map[string]any, len(data))
+		for key, value := range data {
+			copy[key] = value
+		}
+		delete(copy, "discriminator_position")
+		delete(copy, "lexeme")
+		result[i].data = copy
+	}
+	return result
+}
+
+func compareSemanticRecords(expected, actual []semanticRecord, label string) error {
 	if len(actual) != len(expected) {
-		return fmt.Errorf("semantic companion file %s has %d records, implementation produced %d", filepath.Base(path), len(expected), len(actual))
+		return fmt.Errorf("%s has %d records, implementation produced %d", label, len(expected), len(actual))
 	}
 	for i := range expected {
 		if expected[i].kind != actual[i].kind || expected[i].path != actual[i].path {
-			return fmt.Errorf("semantic record %d differs: expected %s %s, got %s %s", i+1, expected[i].kind, expected[i].path, actual[i].kind, actual[i].path)
+			return fmt.Errorf("semantic record %d differs in %s: expected %s %s, got %s %s", i+1, label, expected[i].kind, expected[i].path, actual[i].kind, actual[i].path)
 		}
 		expectedData, err := normalizeJSON(expected[i].data)
 		if err != nil {
-			return fmt.Errorf("normalize expected semantic record %d: %w", i+1, err)
+			return fmt.Errorf("normalize expected semantic record %d in %s: %w", i+1, label, err)
 		}
 		actualData, err := normalizeJSON(actual[i].data)
 		if err != nil {
-			return fmt.Errorf("normalize actual semantic record %d: %w", i+1, err)
+			return fmt.Errorf("normalize actual semantic record %d in %s: %w", i+1, label, err)
 		}
 		if !reflect.DeepEqual(expectedData, actualData) {
-			return fmt.Errorf("semantic record %d differs at %s", i+1, expected[i].path)
+			return fmt.Errorf("semantic record %d differs at %s in %s", i+1, expected[i].path, label)
 		}
 	}
 	return nil
@@ -397,6 +503,12 @@ func appendSchemaRecords(records *[]semanticRecord, declaration *tlps.Declaratio
 				"name":     declaration.Name(),
 				"branches": branches,
 				"identity": typ.Identity(),
+			}
+			if typ.RequiresDiscriminator() {
+				data["contract_version"] = discriminatorVersion
+				data["discriminator_required"] = true
+				data["discriminator_key"] = typ.DiscriminatorKey()
+				data["branch_labels"] = discriminatorLabels(typ)
 			}
 		}
 		*records = append(*records, semanticRecord{kind: "schema", path: "/types/" + pathSegment(declaration.Name()), data: data})
@@ -652,6 +764,51 @@ func addValueMetadata(data map[string]any, value *tlps.Value) {
 	}
 	if discriminator := value.UnionDiscriminator(); discriminator != "" {
 		data["discriminator"] = discriminator
+		data["contract_version"] = discriminatorVersion
+		data["discriminator_key"] = "$type"
+		data["discriminator_position"] = positionData(value.UnionDiscriminatorPosition())
+		data["selected_branch"] = selectedBranch(value)
+		data["union_path"] = nonNilStrings(value.UnionPath())
+	}
+}
+
+func discriminatorLabels(typ *tlps.Type) []string {
+	labels := make([]string, 0)
+	var visit func(*tlps.Type)
+	visit = func(current *tlps.Type) {
+		if current == nil {
+			return
+		}
+		if current.Kind() == tlps.TypeAlias && current.Underlying() != nil && current.Underlying().Kind() == tlps.TypeUnion {
+			visit(current.Underlying())
+			return
+		}
+		if current.Kind() == tlps.TypeUnion {
+			for _, branch := range current.Branches() {
+				visit(branch)
+			}
+			return
+		}
+		if name := current.Name(); name != "" {
+			labels = append(labels, name)
+		}
+	}
+	visit(typ)
+	return labels
+}
+
+func selectedBranch(value *tlps.Value) string {
+	if dynamic := value.DynamicType(); dynamic != nil && dynamic.Name() != "" {
+		return dynamic.Name()
+	}
+	return value.UnionBranch()
+}
+
+func positionData(position lexer.Position) map[string]any {
+	return map[string]any{
+		"line":   position.Line,
+		"column": position.Column,
+		"offset": position.Offset,
 	}
 }
 
@@ -670,8 +827,22 @@ func nonNilStrings(values []string) []string {
 }
 
 func pathSegment(value string) string {
-	value = strings.ReplaceAll(value, "~", "~0")
-	return strings.ReplaceAll(value, "/", "~1")
+	var escaped strings.Builder
+	for _, r := range value {
+		switch r {
+		case '~':
+			escaped.WriteString("~0")
+		case '/':
+			escaped.WriteString("~1")
+		default:
+			if r < 0x20 {
+				fmt.Fprintf(&escaped, "\\u%04x", r)
+			} else {
+				escaped.WriteRune(r)
+			}
+		}
+	}
+	return escaped.String()
 }
 
 func compareError(source []byte, actual error, expected errorExpectation) error {
@@ -682,10 +853,38 @@ func compareError(source []byte, actual error, expected errorExpectation) error 
 	if category != expected.category {
 		return fmt.Errorf("error category differs: expected %q, got %q (%v)", expected.category, category, actual)
 	}
+	var diagnostic tlps.Diagnostic
+	var found bool
+	if expected.fields["code"] || expected.fields["severity"] || expected.fields["phase"] || expected.fields["origin"] || expected.fields["path"] || expected.fields["cause"] || expected.fields["related"] || expected.fields["end_offset"] || expected.fields["end_line"] || expected.fields["end_column"] {
+		diagnostic, found = diagnosticForExpectation(actual, expected)
+	} else {
+		diagnostic, found = diagnosticForCategory(actual, category)
+	}
+	if !found {
+		return fmt.Errorf("error has no structured diagnostic: %v", actual)
+	}
+	if expected.fields["code"] && string(diagnostic.Code) != expected.code {
+		return fmt.Errorf("error code differs: expected %q, got %q", expected.code, diagnostic.Code)
+	}
+	if expected.fields["severity"] && string(diagnostic.Severity) != expected.severity {
+		return fmt.Errorf("error severity differs: expected %q, got %q", expected.severity, diagnostic.Severity)
+	}
+	if expected.fields["origin"] && diagnostic.Origin != expected.origin {
+		return fmt.Errorf("error origin differs: expected %q, got %q", expected.origin, diagnostic.Origin)
+	}
+	if expected.fields["phase"] && string(diagnostic.Phase) != expected.phase {
+		return fmt.Errorf("error phase differs: expected %q, got %q", expected.phase, diagnostic.Phase)
+	}
+	if expected.fields["path"] && diagnostic.Path != expected.path {
+		return fmt.Errorf("error path differs: expected %q, got %q", expected.path, diagnostic.Path)
+	}
+	if expected.fields["cause"] && !matchesCause(actual, diagnostic.Cause, expected.cause) {
+		return fmt.Errorf("error cause differs: expected %q", expected.cause)
+	}
 	line, column, ok := 0, 0, false
 	// Prefer the structured diagnostic that produced the classified category so
 	// multi-error wrappers still report the fixture-authoritative span.
-	if diagnostic, found := diagnosticForCategory(actual, category); found {
+	if found {
 		line, column, ok = diagnostic.Line, diagnostic.Column, diagnostic.Line > 0 && diagnostic.Column > 0
 		if !ok && diagnostic.PrimarySpan.Start.Line > 0 {
 			line, column, ok = diagnostic.PrimarySpan.Start.Line, diagnostic.PrimarySpan.Start.Column, diagnostic.PrimarySpan.Start.Column > 0
@@ -705,10 +904,58 @@ func compareError(source []byte, actual error, expected errorExpectation) error 
 		}
 	}
 	offset := sourceOffset(source, line, column)
+	if found && diagnostic.PrimarySpan.Start.Offset >= 0 {
+		offset = diagnostic.PrimarySpan.Start.Offset
+	}
 	if line != expected.line || column != expected.column || offset != expected.offset {
 		return fmt.Errorf("error position differs: expected offset=%d line=%d column=%d, got offset=%d line=%d column=%d", expected.offset, expected.line, expected.column, offset, line, column)
 	}
+	if expected.fields["end_offset"] && diagnostic.PrimarySpan.End.Offset != expected.endOffset {
+		return fmt.Errorf("error end offset differs: expected %d, got %d", expected.endOffset, diagnostic.PrimarySpan.End.Offset)
+	}
+	if expected.fields["end_line"] && diagnostic.PrimarySpan.End.Line != expected.endLine {
+		return fmt.Errorf("error end line differs: expected %d, got %d", expected.endLine, diagnostic.PrimarySpan.End.Line)
+	}
+	if expected.fields["end_column"] && diagnostic.PrimarySpan.End.Column != expected.endColumn {
+		return fmt.Errorf("error end column differs: expected %d, got %d", expected.endColumn, diagnostic.PrimarySpan.End.Column)
+	}
+	if expected.fields["related"] {
+		if err := compareRelated(diagnostic.RelatedSpans, expected.related); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func diagnosticForExpectation(err error, expected errorExpectation) (tlps.Diagnostic, bool) {
+	diagnostics := tlps.Diagnostics(err)
+	if len(diagnostics) == 0 {
+		return tlps.DiagnosticOf(err)
+	}
+	if expected.fields["code"] || expected.fields["severity"] || expected.fields["phase"] || expected.fields["origin"] || expected.fields["path"] || expected.fields["cause"] {
+		for _, diagnostic := range diagnostics {
+			if expected.fields["code"] && string(diagnostic.Code) != expected.code {
+				continue
+			}
+			if expected.fields["phase"] && string(diagnostic.Phase) != expected.phase {
+				continue
+			}
+			if expected.fields["severity"] && string(diagnostic.Severity) != expected.severity {
+				continue
+			}
+			if expected.fields["origin"] && diagnostic.Origin != expected.origin {
+				continue
+			}
+			if expected.fields["path"] && diagnostic.Path != expected.path {
+				continue
+			}
+			if expected.fields["cause"] && !matchesCause(err, diagnostic.Cause, expected.cause) {
+				continue
+			}
+			return diagnostic, true
+		}
+	}
+	return diagnostics[0], true
 }
 
 // diagnosticForCategory selects the structured diagnostic whose message maps to
@@ -719,11 +966,173 @@ func diagnosticForCategory(err error, category string) (tlps.Diagnostic, bool) {
 		return tlps.DiagnosticOf(err)
 	}
 	for _, diagnostic := range diagnostics {
+		if classifyDiagnostic(diagnostic) == category {
+			return diagnostic, true
+		}
+	}
+	for _, diagnostic := range diagnostics {
 		if classifyMessage(strings.ToLower(diagnostic.Message), diagnostic.Cause) == category {
 			return diagnostic, true
 		}
 	}
 	return diagnostics[0], true
+}
+
+func classifyDiagnostic(diagnostic tlps.Diagnostic) string {
+	if diagnostic.Cause != nil {
+		if category := classifyCause(diagnostic.Cause, diagnostic.Cause); category != "" {
+			return category
+		}
+	}
+	switch diagnostic.Code {
+	case tlps.CodeInvalidUTF8:
+		return "invalid-utf8"
+	case tlps.CodeBOM:
+		return "bom"
+	case tlps.CodeNUL:
+		return "nul"
+	case tlps.CodeNonASCIIIdentifier:
+		return "non-ascii-identifier"
+	case tlps.CodeUnterminatedString:
+		return "unterminated-string"
+	case tlps.CodeUnterminatedComment:
+		return "unterminated-comment"
+	case tlps.CodeUnescapedControl:
+		return "unescaped-control"
+	case tlps.CodeNonScalarEscape:
+		return "non-scalar-escape"
+	case tlps.CodeInvalidNumericEscape:
+		return "invalid-numeric-escape"
+	case tlps.CodeTruncatedNumericEscape:
+		return "truncated-numeric-escape"
+	case tlps.CodeTruncatedEscape:
+		return "truncated-escape"
+	case tlps.CodeUnknownEscape:
+		return "unknown-escape"
+	case tlps.CodeInvalidNumber:
+		return "invalid-number"
+	case tlps.CodeEmptyInference:
+		return "empty-inference"
+	case tlps.CodeTypeArity:
+		return "type-arity"
+	case tlps.CodeTypeMismatch:
+		return "type-mismatch"
+	case tlps.CodeNumericRange:
+		return "numeric-range"
+	case tlps.CodeDuplicateEnumMember:
+		return "duplicate-enum-member"
+	case tlps.CodeDuplicateDeclaration:
+		return "duplicate-declaration"
+	case tlps.CodeDuplicateField:
+		return "duplicate-field"
+	case tlps.CodeDuplicateKey:
+		return "duplicate-key"
+	case tlps.CodeDuplicateUnionBranch:
+		return "duplicate-union-branch"
+	case tlps.CodeUnknownType:
+		return "unknown-type"
+	case tlps.CodeReservedName:
+		return "reserved-name"
+	case tlps.CodeUnknownStruct:
+		return "unknown-struct"
+	case tlps.CodeUnknownReference:
+		return "invalid-value"
+	case tlps.CodeInvalidObjectKey:
+		if diagnostic.Cause == nil {
+			return "reserved-object-key"
+		}
+		return "unknown-field"
+	case tlps.CodeMissingRequiredField:
+		return "missing-required-field"
+	case tlps.CodeStructConstConflict:
+		return "struct-const-conflict"
+	case tlps.CodeInvalidOptional:
+		return "invalid-optional"
+	case tlps.CodeRecursion:
+		return "unguarded-recursion"
+	case tlps.CodeUnionNoMatch:
+		return "type-mismatch"
+	case tlps.CodeUnionAmbiguous:
+		return "ambiguous-type"
+	case tlps.CodeDiscriminator:
+		return "invalid-discriminator"
+	case tlps.CodeInputLimit, tlps.CodeLimit, tlps.CodeTokenLimit, tlps.CodeOutputLimit, tlps.CodeDiagnosticLimit, tlps.CodeDiagnosticTruncated, tlps.CodeValidationLimit, tlps.CodeUnionLimit, tlps.CodeReferenceLimit:
+		return "resource-limit"
+	case tlps.CodeInvalidValue:
+		return "invalid-value"
+	case tlps.CodeSyntax:
+		return "invalid-declaration"
+	default:
+		return ""
+	}
+}
+
+func matchesCause(err error, cause error, expected string) bool {
+	if expected == "" {
+		return cause == nil
+	}
+	causes := map[string]error{
+		"ErrDuplicateStructDefinition": tlps.ErrDuplicateStructDefinition,
+		"ErrDuplicateField":           tlps.ErrDuplicateField,
+		"ErrUnknownField":             tlps.ErrUnknownField,
+		"ErrUnknownStruct":            tlps.ErrUnknownStruct,
+		"ErrStructConstConflict":      tlps.ErrStructConstConflict,
+		"ErrDuplicateKey":             tlps.ErrDuplicateKey,
+		"ErrDuplicateDeclaration":     tlps.ErrDuplicateDeclaration,
+		"ErrDuplicateEnumMember":      tlps.ErrDuplicateEnumMember,
+		"ErrUnknownType":              tlps.ErrUnknownType,
+		"ErrUnknownReference":         tlps.ErrUnknownReference,
+		"ErrTypeArity":                tlps.ErrTypeArity,
+		"ErrTypeDepth":                tlps.ErrTypeDepth,
+		"ErrTypeMismatch":             tlps.ErrTypeMismatch,
+		"ErrNumericRange":             tlps.ErrNumericRange,
+		"ErrEmptyInference":           tlps.ErrEmptyInference,
+		"ErrInvalidOptional":           tlps.ErrInvalidOptional,
+		"ErrInvalidOptionalDefault":    tlps.ErrInvalidOptionalDefault,
+		"ErrAmbiguousType":             tlps.ErrAmbiguousType,
+		"ErrMissingRequiredField":      tlps.ErrMissingRequiredField,
+		"ErrUnguardedRecursion":        tlps.ErrUnguardedRecursion,
+		"ErrDuplicateBranch":            tlps.ErrDuplicateBranch,
+		"ErrUnionNoMatch":               tlps.ErrUnionNoMatch,
+		"ErrInvalidDiscriminator":       tlps.ErrInvalidDiscriminator,
+		"ErrUnknownDiscriminator":       tlps.ErrUnknownDiscriminator,
+		"ErrDiscriminatorMismatch":      tlps.ErrDiscriminatorMismatch,
+		"ErrDiagnosticLimit":            tlps.ErrDiagnosticLimit,
+	}
+	want, ok := causes[expected]
+	if !ok {
+		return false
+	}
+	if cause != nil && errors.Is(cause, want) {
+		return true
+	}
+	return errors.Is(err, want)
+}
+
+func compareRelated(actual []tlps.RelatedSpan, encoded string) error {
+	var expected []struct {
+		Offset    int    `json:"offset"`
+		EndOffset int    `json:"end_offset"`
+		Line      int    `json:"line"`
+		Column    int    `json:"column"`
+		EndLine   int    `json:"end_line"`
+		EndColumn int    `json:"end_column"`
+		Label     string `json:"label"`
+	}
+	if err := json.Unmarshal([]byte(encoded), &expected); err != nil {
+		return fmt.Errorf("invalid related diagnostic expectation: %w", err)
+	}
+	if len(actual) != len(expected) {
+		return fmt.Errorf("related span count differs: expected %d, got %d", len(expected), len(actual))
+	}
+	for i := range expected {
+		span := actual[i].Span
+		want := expected[i]
+		if span.Start.Offset != want.Offset || span.End.Offset != want.EndOffset || span.Start.Line != want.Line || span.Start.Column != want.Column || span.End.Line != want.EndLine || span.End.Column != want.EndColumn || actual[i].Label != want.Label {
+			return fmt.Errorf("related span %d differs", i)
+		}
+	}
+	return nil
 }
 
 func isForwardReference(source []byte, err error) bool {
@@ -759,7 +1168,7 @@ func sourceOffset(source []byte, line, column int) int {
 	if byteOffset < 0 {
 		return -1
 	}
-	return utf8.RuneCount(source[:byteOffset])
+	return byteOffset
 }
 
 func sourceByteOffset(source []byte, line, column int) int {
@@ -873,6 +1282,10 @@ func classifyCause(cause, err error) string {
 		{tlps.ErrDuplicateDeclaration, "duplicate-declaration"},
 		{tlps.ErrDuplicateEnumMember, "duplicate-enum-member"},
 		{tlps.ErrUnknownType, "unknown-type"},
+		{tlps.ErrUnknownReference, "invalid-value"},
+		{tlps.ErrReservedName, "reserved-name"},
+		{tlps.ErrDefaultTarget, "default-target"},
+		{tlps.ErrDefaultNotFinal, "default-not-final"},
 		{tlps.ErrTypeArity, "type-arity"},
 		{tlps.ErrTypeDepth, "resource-limit"},
 		{tlps.ErrTypeMismatch, "type-mismatch"},
@@ -886,8 +1299,8 @@ func classifyCause(cause, err error) string {
 		{tlps.ErrDuplicateBranch, "duplicate-union-branch"},
 		{tlps.ErrUnionNoMatch, "type-mismatch"},
 		{tlps.ErrInvalidDiscriminator, "invalid-discriminator"},
-		{tlps.ErrUnknownDiscriminator, "invalid-discriminator"},
-		{tlps.ErrDiscriminatorMismatch, "type-mismatch"},
+		{tlps.ErrUnknownDiscriminator, "unknown-discriminator"},
+		{tlps.ErrDiscriminatorMismatch, "discriminator-mismatch"},
 	}
 	for _, entry := range causes {
 		if cause != nil && errors.Is(cause, entry.cause) {
@@ -985,6 +1398,7 @@ func categoryRank(category string) int {
 		"unknown-type", "struct-const-conflict", "type-arity", "empty-inference",
 		"invalid-optional", "invalid-optional-default", "ambiguous-type",
 		"missing-required-field", "unguarded-recursion", "invalid-discriminator",
+		"unknown-discriminator", "discriminator-mismatch",
 		"resource-limit", "enum-separator", "default-not-final", "default-target",
 		"reserved-name", "reserved-object-key", "missing-comma", "forward-reference":
 		return 80
@@ -1025,31 +1439,74 @@ func readExpectedError(path string) (errorExpectation, error) {
 		if _, exists := fields[key]; exists {
 			return expected, fmt.Errorf("error companion file %s repeats %s", filepath.Base(path), key)
 		}
+		switch key {
+		case "category", "code", "severity", "phase", "origin", "offset", "end_offset", "line", "column", "end_line", "end_column", "path", "cause", "related":
+		default:
+			return expected, fmt.Errorf("error companion file %s has unsupported field %s", filepath.Base(path), key)
+		}
 		fields[key] = strings.TrimSpace(parts[1])
 	}
 	if fields["category"] == "" {
 		return expected, fmt.Errorf("error companion file %s is missing category", filepath.Base(path))
 	}
 	expected.category = fields["category"]
-	for _, key := range []string{"offset", "line", "column"} {
-		if fields[key] == "" {
+	expected.code = fields["code"]
+	expected.severity = fields["severity"]
+	expected.phase = fields["phase"]
+	expected.origin = fields["origin"]
+	expected.path = fields["path"]
+	expected.cause = fields["cause"]
+	expected.related = fields["related"]
+	expected.fields = make(map[string]bool, len(fields))
+	for _, key := range []string{"code", "severity", "phase", "origin", "path", "cause", "related", "end_offset", "end_line", "end_column"} {
+		if _, ok := fields[key]; ok {
+			expected.fields[key] = true
+		}
+	}
+	for _, key := range []string{"offset", "line", "column", "end_offset", "end_line", "end_column"} {
+		valueText, present := fields[key]
+		if !present {
+			if strings.HasPrefix(key, "end_") {
+				continue
+			}
 			return expected, fmt.Errorf("error companion file %s is missing %s", filepath.Base(path), key)
 		}
-		value, err := strconv.Atoi(fields[key])
+		if valueText == "" {
+			return expected, fmt.Errorf("error companion file %s is missing %s", filepath.Base(path), key)
+		}
+		value, err := strconv.Atoi(valueText)
 		if err != nil {
 			return expected, fmt.Errorf("error companion file %s has invalid %s: %w", filepath.Base(path), key, err)
 		}
 		switch key {
 		case "offset":
 			expected.offset = value
+		case "end_offset":
+			expected.endOffset = value
 		case "line":
 			expected.line = value
 		case "column":
 			expected.column = value
+		case "end_line":
+			expected.endLine = value
+		case "end_column":
+			expected.endColumn = value
 		}
+	}
+	endFields := 0
+	for _, key := range []string{"end_offset", "end_line", "end_column"} {
+		if _, ok := fields[key]; ok {
+			endFields++
+		}
+	}
+	if endFields != 0 && endFields != 3 {
+		return expected, fmt.Errorf("error companion file %s must provide all end position fields", filepath.Base(path))
 	}
 	if expected.offset < 0 || expected.line < 1 || expected.column < 1 {
 		return expected, fmt.Errorf("error companion file %s has a non-positive position", filepath.Base(path))
+	}
+	if expected.fields["end_offset"] && (expected.endOffset < 0 || expected.endLine < 1 || expected.endColumn < 1) {
+		return expected, fmt.Errorf("error companion file %s has a non-positive end position", filepath.Base(path))
 	}
 	return expected, nil
 }
@@ -1073,44 +1530,153 @@ func parseLimits(path string, limits tlps.Limits) (tlps.Limits, error) {
 		if key == "" {
 			return limits, fmt.Errorf("invalid limits companion file %s line %d", filepath.Base(path), lineNumber+1)
 		}
-		if _, exists := seen[key]; exists {
-			return limits, fmt.Errorf("limits companion file %s repeats %s", filepath.Base(path), key)
+		canonicalKey := key
+		switch key {
+		case "max_reference_work":
+			canonicalKey = "max_const_reference_work"
+		case "max_diagnostic_records":
+			canonicalKey = "max_diagnostics"
 		}
-		seen[key] = struct{}{}
-		value, err := strconv.Atoi(strings.TrimSpace(parts[1]))
-		if err != nil || value < 0 {
-			return limits, fmt.Errorf("invalid limits companion file %s line %d", filepath.Base(path), lineNumber+1)
+		if _, exists := seen[canonicalKey]; exists {
+			return limits, fmt.Errorf("limits companion file %s has ambiguous or repeated %s", filepath.Base(path), key)
 		}
+		seen[canonicalKey] = struct{}{}
+		valueText := strings.TrimSpace(parts[1])
 		switch key {
 		case "max_input_bytes":
-			limits.MaxInputBytes = int64(value)
+			value, ok := parseCompanionLimit(valueText, 64)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxInputBytes = value
+		case "max_output_bytes":
+			value, ok := parseCompanionLimit(valueText, 64)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxOutputBytes = value
 		case "max_depth":
-			limits.MaxDepth = value
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxDepth = int(value)
+		case "max_tokens":
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxTokens = int(value)
 		case "max_type_depth":
-			limits.MaxTypeDepth = value
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxTypeDepth = int(value)
 		case "max_type_nodes":
-			limits.MaxTypeNodes = value
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxTypeNodes = int(value)
 		case "max_declarations":
-			limits.MaxDeclarations = value
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxDeclarations = int(value)
 		case "max_identifier_bytes":
-			limits.MaxIdentifierBytes = value
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxIdentifierBytes = int(value)
 		case "max_struct_fields":
-			limits.MaxStructFields = value
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxStructFields = int(value)
 		case "max_map_entries":
-			limits.MaxMapEntries = value
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxMapEntries = int(value)
 		case "max_array_entries":
-			limits.MaxArrayEntries = value
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxArrayEntries = int(value)
 		case "max_string_bytes":
-			limits.MaxStringBytes = value
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxStringBytes = int(value)
+		case "max_key_bytes":
+			value, ok := parseCompanionLimit(valueText, 64)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxKeyBytes = value
 		case "max_value_nodes":
-			limits.MaxValueNodes = value
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxValueNodes = int(value)
 		case "max_enum_members":
-			limits.MaxEnumMembers = value
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxEnumMembers = int(value)
 		case "max_union_branches":
-			limits.MaxUnionBranches = value
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxUnionBranches = int(value)
+		case "max_total_struct_fields":
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxTotalStructFields = int(value)
+		case "max_total_enum_members":
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxTotalEnumMembers = int(value)
+		case "max_total_union_branches":
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxTotalUnionBranches = int(value)
+		case "max_total_array_entries":
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxTotalArrayEntries = int(value)
+		case "max_total_map_entries":
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxTotalMapEntries = int(value)
+		case "max_const_reference_work", "max_reference_work":
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			if key == "max_reference_work" { limits.MaxReferenceWork, limits.MaxConstReferenceWork = int(value), int(value) } else { limits.MaxConstReferenceWork, limits.MaxReferenceWork = int(value), int(value) }
+		case "max_validation_work":
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxValidationWork = int(value)
+		case "max_union_work":
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxUnionWork = int(value)
+		case "max_diagnostics", "max_diagnostic_records":
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			if key == "max_diagnostic_records" { limits.MaxDiagnosticRecords, limits.MaxDiagnostics = int(value), int(value) } else { limits.MaxDiagnostics, limits.MaxDiagnosticRecords = int(value), int(value) }
+		case "max_related_spans":
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxRelatedSpans = int(value)
+		case "max_conversion_nodes":
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxConversionNodes = int(value)
+		case "max_number_digits":
+			value, ok := parseCompanionLimit(valueText, strconv.IntSize)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxNumberDigits = int(value)
+		case "max_number_exponent":
+			value, ok := parseCompanionLimit(valueText, 64)
+			if !ok { return limits, invalidLimitLine(path, lineNumber+1) }
+			limits.MaxNumberExponent = value
 		default:
 			return limits, fmt.Errorf("unknown limit %q in %s", key, filepath.Base(path))
 		}
 	}
 	return limits, nil
+}
+
+func parseCompanionLimit(value string, bits int) (int64, bool) {
+	if value == "" || strings.HasPrefix(value, "-") {
+		return 0, false
+	}
+	parsed, err := strconv.ParseInt(value, 10, bits)
+	if err != nil || parsed < 0 {
+		return 0, false
+	}
+	return parsed, true
+}
+
+func invalidLimitLine(path string, line int) error {
+	return fmt.Errorf("invalid limits companion file %s line %d", filepath.Base(path), line)
 }

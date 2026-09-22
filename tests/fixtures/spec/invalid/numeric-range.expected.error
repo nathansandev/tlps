@@ -1,4 +1,11 @@
 category=numeric-range
-offset=16
+code=TLPS6002
+phase=validation
+offset=17
+end_offset=20
 line=1
-column=17
+column=18
+end_line=1
+end_column=21
+path=/values/x
+cause=ErrNumericRange

@@ -1,0 +1,14 @@
+type Port = uint16;
+struct Server {
+    host: string = "localhost";
+    port: Port = 80;
+};
+enum Mode: string {
+    dev = "dev";
+    prod = "prod";
+};
+const mode: Mode = "dev";
+const backup = Server{host = "localhost", port = 81};
+const primary = Server!{host = "edge", port = 80, extra = true};
+const selected = primary;
+default selected;

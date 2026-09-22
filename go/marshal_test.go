@@ -2,6 +2,8 @@ package tlps
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"math"
 	"strconv"
 	"strings"
@@ -299,6 +301,236 @@ func TestEncoder(t *testing.T) {
 	}
 }
 
+type shortWriteTestWriter struct {
+	data  bytes.Buffer
+	chunk int
+}
+
+func (w *shortWriteTestWriter) Write(p []byte) (int, error) {
+	if w.chunk <= 0 {
+		return 0, io.ErrShortWrite
+	}
+	if len(p) > w.chunk {
+		p = p[:w.chunk]
+	}
+	return w.data.Write(p)
+}
+
+type zeroProgressTestWriter struct{}
+
+func (zeroProgressTestWriter) Write([]byte) (int, error) { return 0, nil }
+
+type failingTestWriter struct{ err error }
+
+func (w failingTestWriter) Write([]byte) (int, error) { return 0, w.err }
+
+type progressErrorTestWriter struct {
+	data bytes.Buffer
+	err  error
+}
+
+func (w *progressErrorTestWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, w.err
+	}
+	n := len(p) / 2
+	if n == 0 {
+		n = 1
+	}
+	if _, err := w.data.Write(p[:n]); err != nil {
+		return n, err
+	}
+	return n, w.err
+}
+
+type prefixThenErrorTestWriter struct {
+	data   bytes.Buffer
+	chunk  int
+	writes int
+	err    error
+}
+
+func (w *prefixThenErrorTestWriter) Write(p []byte) (int, error) {
+	if w.writes > 0 {
+		return 0, w.err
+	}
+	w.writes++
+	if len(p) > w.chunk {
+		p = p[:w.chunk]
+	}
+	return w.data.Write(p)
+}
+
+func TestEncoderStreamingHandlesShortWritesForValuesAndDocuments(t *testing.T) {
+	value := BasicConfig{Host: "localhost", Port: 8080}
+	valueBytes, err := Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	document, err := Parse([]byte("const host = \"localhost\"; const port = 8080;"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	documentBytes, err := document.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		want []byte
+		call func(*Encoder) error
+	}{
+		{name: "value", want: valueBytes, call: func(encoder *Encoder) error { return encoder.Encode(value) }},
+		{name: "document", want: documentBytes, call: func(encoder *Encoder) error { return encoder.EncodeDocument(document) }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			writer := &shortWriteTestWriter{chunk: 1}
+			if err := test.call(NewEncoder(writer)); err != nil {
+				t.Fatalf("short-write encode failed: %v", err)
+			}
+			if !bytes.Equal(writer.data.Bytes(), test.want) {
+				t.Fatalf("short-write output = %q, want %q", writer.data.Bytes(), test.want)
+			}
+		})
+	}
+}
+
+func TestEncoderStreamingRejectsZeroProgressForValuesAndDocuments(t *testing.T) {
+	value := BasicConfig{Host: "localhost", Port: 8080}
+	document, err := Parse([]byte("const host = \"localhost\"; const port = 8080;"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		call func(*Encoder) error
+	}{
+		{name: "value", call: func(encoder *Encoder) error { return encoder.Encode(value) }},
+		{name: "document", call: func(encoder *Encoder) error { return encoder.EncodeDocument(document) }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := test.call(NewEncoder(zeroProgressTestWriter{}))
+			if err == nil || !errors.Is(err, io.ErrShortWrite) {
+				t.Fatalf("zero-progress error = %v, want io.ErrShortWrite", err)
+			}
+			diagnostic, ok := DiagnosticOf(err)
+			if !ok || diagnostic.Code != CodeWriter || diagnostic.Phase != PhaseEncoding {
+				t.Fatalf("zero-progress diagnostic = %#v", diagnostic)
+			}
+		})
+	}
+}
+
+func TestEncoderStreamingPropagatesWriterFailuresForValuesAndDocuments(t *testing.T) {
+	value := BasicConfig{Host: "localhost", Port: 8080}
+	document, err := Parse([]byte("const host = \"localhost\"; const port = 8080;"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentinel := errors.New("writer failure")
+	tests := []struct {
+		name string
+		call func(*Encoder) error
+	}{
+		{name: "value", call: func(encoder *Encoder) error { return encoder.Encode(value) }},
+		{name: "document", call: func(encoder *Encoder) error { return encoder.EncodeDocument(document) }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := test.call(NewEncoder(failingTestWriter{err: sentinel}))
+			if err == nil || !errors.Is(err, sentinel) {
+				t.Fatalf("writer error = %v, want sentinel", err)
+			}
+			diagnostic, ok := DiagnosticOf(err)
+			if !ok || diagnostic.Code != CodeWriter || diagnostic.Phase != PhaseEncoding {
+				t.Fatalf("writer diagnostic = %#v", diagnostic)
+			}
+		})
+	}
+}
+
+func TestEncoderStreamingPreservesProgressPlusErrorForValuesAndDocuments(t *testing.T) {
+	value := BasicConfig{Host: "localhost", Port: 8080}
+	valueBytes, err := Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	document, err := Parse([]byte("const host = \"localhost\"; const port = 8080;"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	documentBytes, err := document.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentinel := errors.New("progress writer failure")
+	tests := []struct {
+		name string
+		want []byte
+		call func(*Encoder) error
+	}{
+		{name: "value", want: valueBytes, call: func(encoder *Encoder) error { return encoder.Encode(value) }},
+		{name: "document", want: documentBytes, call: func(encoder *Encoder) error { return encoder.EncodeDocument(document) }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			writer := &progressErrorTestWriter{err: sentinel}
+			err := test.call(NewEncoder(writer))
+			if err == nil || !errors.Is(err, sentinel) {
+				t.Fatalf("progress-plus-error = %v, want sentinel", err)
+			}
+			if writer.data.Len() == 0 || writer.data.Len() >= len(test.want) {
+				t.Fatalf("progress-plus-error wrote %d bytes, want a strict prefix of %d", writer.data.Len(), len(test.want))
+			}
+			if !bytes.Equal(writer.data.Bytes(), test.want[:writer.data.Len()]) {
+				t.Fatalf("progress-plus-error prefix = %q, want %q", writer.data.Bytes(), test.want[:writer.data.Len()])
+			}
+		})
+	}
+}
+
+func TestEncoderStreamingDocumentsNontransactionalPrefixes(t *testing.T) {
+	value := BasicConfig{Host: "localhost", Port: 8080}
+	valueBytes, err := Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	document, err := Parse([]byte("const host = \"localhost\"; const port = 8080;"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	documentBytes, err := document.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentinel := errors.New("prefix failure")
+	tests := []struct {
+		name string
+		want []byte
+		call func(*Encoder) error
+	}{
+		{name: "value", want: valueBytes, call: func(encoder *Encoder) error { return encoder.Encode(value) }},
+		{name: "document", want: documentBytes, call: func(encoder *Encoder) error { return encoder.EncodeDocument(document) }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			writer := &prefixThenErrorTestWriter{chunk: 3, err: sentinel}
+			err := test.call(NewEncoder(writer))
+			if err == nil || !errors.Is(err, sentinel) {
+				t.Fatalf("nontransactional writer error = %v, want sentinel", err)
+			}
+			if writer.data.Len() == 0 || writer.data.Len() >= len(test.want) {
+				t.Fatalf("nontransactional prefix length = %d, want between 1 and %d", writer.data.Len(), len(test.want)-1)
+			}
+			if !bytes.Equal(writer.data.Bytes(), test.want[:writer.data.Len()]) {
+				t.Fatalf("nontransactional prefix = %q, want %q", writer.data.Bytes(), test.want[:writer.data.Len()])
+			}
+		})
+	}
+}
+
 func TestMarshalRejectsHyphenatedTopLevelKeys(t *testing.T) {
 	original := map[string]any{
 		"lib-a": map[string]any{
@@ -554,5 +786,160 @@ func TestMarshalRejectsCyclesButAllowsSharedValues(t *testing.T) {
 		Second []any `tlps:"second"`
 	}{First: sharedSlice, Second: sharedSlice}); err != nil {
 		t.Fatalf("repeated acyclic slice values should be allowed: %v", err)
+	}
+}
+
+func TestDocumentMarshalCanonicalStringsKeysAndDiscriminator(t *testing.T) {
+	input := `type Strings = map<string>;
+type Numbers = map<number>;
+type Value = Strings | Numbers;
+const text = "\u0000\b\f\n\r\t\"\\/\u001f café";
+const object = {"$type": "Strings", "default": "reserved", "control\u0001": "line\n", plain: "ok"};
+const value: Value = {"$type": "Strings", name: "edge"};`
+	document, err := Parse([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := document.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := "type Strings = map<string>;\n" +
+		"type Numbers = map<number>;\n" +
+		"type Value = Strings | Numbers;\n" +
+		"const text = \"\\u0000\\b\\f\\n\\r\\t\\\"\\\\/\\u001F café\";\n" +
+		"const object = {\"$type\": \"Strings\", \"default\": \"reserved\", \"control\\x01\": \"line\\n\", plain: \"ok\"};\n" +
+		"const value: Value = {\"$type\": \"Strings\", name: \"edge\"};\n"
+	if string(first) != expected {
+		t.Fatalf("canonical document =\n%s\nwant\n%s", first, expected)
+	}
+	reparsed, err := Parse(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !document.Equal(reparsed) {
+		t.Fatal("canonical document changed typed semantic values")
+	}
+	second, err := reparsed.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first, second) {
+		t.Fatalf("canonical document is not byte-idempotent:\nfirst %q\nsecond %q", first, second)
+	}
+	value := reparsed.Value("value")
+	if value.UnionDiscriminator() != "Strings" || value.FieldPresent("$type") {
+		t.Fatalf("discriminator metadata was not separated from logical fields")
+	}
+}
+
+func TestDocumentMarshalNilReturnsInvalidMarshalError(t *testing.T) {
+	var document *Document
+	if _, err := document.Marshal(); err == nil {
+		t.Fatal("nil document Marshal should fail")
+	}
+	if _, err := document.MarshalIndent("", "    "); err == nil {
+		t.Fatal("nil document MarshalIndent should fail")
+	}
+}
+
+func TestMarshalValueFormattingRemainsSeparateFromDocumentCanonical(t *testing.T) {
+	type config struct {
+		Meta   map[string]any `tlps:"meta"`
+		Values []int          `tlps:"values"`
+	}
+	value := config{
+		Meta:   map[string]any{"plain": 1, "default": "reserved"},
+		Values: []int{1, 2},
+	}
+	data, err := Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := "const meta = {\n" +
+		"    \"default\": \"reserved\",\n" +
+		"    plain: 1\n" +
+		"};\n" +
+		"const values = [1, 2];\n"
+	if string(data) != expected {
+		t.Fatalf("Go-value encoding =\n%s\nwant\n%s", data, expected)
+	}
+	document, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := document.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonicalExpected := "const meta = {\"default\": \"reserved\", plain: 1};\nconst values = [1, 2];\n"
+	if string(canonical) != canonicalExpected {
+		t.Fatalf("parsed-document encoding =\n%s\nwant\n%s", canonical, canonicalExpected)
+	}
+}
+
+func TestMarshalWithLimitsCoversCollectionStringKeyAndNumberBoundaries(t *testing.T) {
+	arrayValue := struct {
+		Values []int `tlps:"values"`
+	}{Values: []int{1, 2}}
+	limits := DefaultLimits()
+	limits.MaxArrayEntries = 2
+	if _, err := MarshalWithLimits(arrayValue, limits); err != nil {
+		t.Fatalf("array at exact boundary failed: %v", err)
+	}
+	limits.MaxArrayEntries = 1
+	if _, err := MarshalWithLimits(arrayValue, limits); err == nil {
+		t.Fatal("array boundary plus one was accepted")
+	}
+
+	mapValue := map[string]any{"first": 1, "second": 2}
+	limits = DefaultLimits()
+	limits.MaxMapEntries = 2
+	if _, err := MarshalWithLimits(map[string]any{"value": mapValue}, limits); err != nil {
+		t.Fatalf("map at exact boundary failed: %v", err)
+	}
+	limits.MaxMapEntries = 1
+	if _, err := MarshalWithLimits(map[string]any{"value": mapValue}, limits); err == nil {
+		t.Fatal("map boundary plus one was accepted")
+	}
+
+	limits = DefaultLimits()
+	limits.MaxStringBytes = 3
+	if _, err := MarshalWithLimits(map[string]any{"v": "abc"}, limits); err != nil {
+		t.Fatalf("string at exact boundary failed: %v", err)
+	}
+	limits.MaxStringBytes = 2
+	if _, err := MarshalWithLimits(map[string]any{"v": "abc"}, limits); err == nil {
+		t.Fatal("string boundary plus one was accepted")
+	}
+
+	limits = DefaultLimits()
+	limits.MaxKeyBytes = 5
+	keyValue := map[string]any{"a": 1, "bcde": 2}
+	if _, err := MarshalWithLimits(map[string]any{"value": keyValue}, limits); err != nil {
+		t.Fatalf("key bytes at exact boundary failed: %v", err)
+	}
+	limits.MaxKeyBytes = 4
+	if _, err := MarshalWithLimits(map[string]any{"value": keyValue}, limits); err == nil {
+		t.Fatal("key byte boundary plus one was accepted")
+	}
+
+	limits = DefaultLimits()
+	limits.MaxNumberDigits = 1
+	if _, err := MarshalWithLimits(map[string]any{"value": Number("12")}, limits); err == nil {
+		t.Fatal("number digit boundary plus one was accepted")
+	}
+}
+
+func TestMarshalIndentWithLimitsChecksReindentedOutputBeforeAllocation(t *testing.T) {
+	value := map[string]any{"value": map[string]any{"nested": 1}}
+	data, err := Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := DefaultLimits()
+	limits.MaxOutputBytes = int64(len(data))
+	if _, err := MarshalIndentWithLimits(value, "prefix", "  ", limits); err == nil {
+		t.Fatal("reindented output beyond the boundary was accepted")
 	}
 }

@@ -55,6 +55,17 @@ const (
 	DiagInvalidDefault       DiagnosticKind = "invalid-default"
 	DiagLimit                DiagnosticKind = "limit"
 	DiagTypeArity            DiagnosticKind = "type-arity"
+	DiagInvalidNumber        DiagnosticKind = "invalid-number"
+	DiagReservedName         DiagnosticKind = "reserved-name"
+	DiagInvalidOptionalDefault DiagnosticKind = "invalid-optional-default"
+	DiagDefaultTarget        DiagnosticKind = "default-target"
+	DiagDefaultNotFinal      DiagnosticKind = "default-not-final"
+	DiagDuplicateEnumMember  DiagnosticKind = "duplicate-enum-member"
+	DiagValidationLimit      DiagnosticKind = "validation-limit"
+	DiagUnionLimit           DiagnosticKind = "union-limit"
+	DiagReferenceLimit       DiagnosticKind = "reference-limit"
+	DiagTypeDepthLimit       DiagnosticKind = "type-depth-limit"
+	DiagDiagnosticTruncated  DiagnosticKind = "diagnostic-truncated"
 )
 
 // RelatedSpan links a diagnostic to another source location, such as the
@@ -74,6 +85,8 @@ type Diagnostic struct {
 	Span     lexer.Span
 	Pos      lexer.Position
 	Path     string
+	Code     string
+	Origin   string
 	Related  []RelatedSpan
 }
 
@@ -104,6 +117,7 @@ type Limits struct {
 	MaxMapEntries         int
 	MaxArrayEntries       int
 	MaxStringBytes        int
+	MaxKeyBytes           int64
 	MaxValueNodes         int
 	MaxEnumMembers        int
 	MaxUnionBranches      int
@@ -128,7 +142,7 @@ func DefaultLimits() Limits {
 		MaxDepth: 128, MaxTypeDepth: 128, MaxTypeNodes: 100000,
 		MaxDeclarations: 10000, MaxIdentifierBytes: 1 << 20,
 		MaxStructFields: 1024, MaxMapEntries: 100000, MaxArrayEntries: 100000,
-		MaxStringBytes: 1 << 20, MaxValueNodes: 1000000, MaxEnumMembers: 10000,
+		MaxStringBytes: 1 << 20, MaxKeyBytes: 10 << 20, MaxValueNodes: 1000000, MaxEnumMembers: 10000,
 		MaxUnionBranches: 1024, MaxTotalStructFields: 100000,
 		MaxTotalEnumMembers: 100000, MaxTotalUnionBranches: 100000,
 		MaxTotalArrayEntries: 1000000, MaxTotalMapEntries: 1000000,
@@ -149,6 +163,7 @@ func normalizeLimits(in Limits) Limits {
 	if in.MaxMapEntries <= 0 { in.MaxMapEntries = d.MaxMapEntries }
 	if in.MaxArrayEntries <= 0 { in.MaxArrayEntries = d.MaxArrayEntries }
 	if in.MaxStringBytes <= 0 { in.MaxStringBytes = d.MaxStringBytes }
+	if in.MaxKeyBytes <= 0 { in.MaxKeyBytes = d.MaxKeyBytes }
 	if in.MaxValueNodes <= 0 { in.MaxValueNodes = d.MaxValueNodes }
 	if in.MaxEnumMembers <= 0 { in.MaxEnumMembers = d.MaxEnumMembers }
 	if in.MaxUnionBranches <= 0 { in.MaxUnionBranches = d.MaxUnionBranches }

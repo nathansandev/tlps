@@ -31,6 +31,10 @@ func (n numberLexeme) equal(other numberLexeme) bool {
 }
 
 func (n numberLexeme) rational(l Limits) (*big.Rat, error) {
+	l = normalizeLimits(l)
+	if err := numberLimitError(string(n), l); err != nil {
+		return nil, err
+	}
 	p, err := decimalPartsFor(string(n))
 	if err != nil {
 		return nil, err
@@ -42,7 +46,9 @@ func (n numberLexeme) rational(l Limits) (*big.Rat, error) {
 		return nil, strconv.ErrRange
 	}
 	scale := p.scale.Int64()
-	if scale > l.MaxNumberExponent || scale < -l.MaxNumberExponent {
+	maxExponent := big.NewInt(l.MaxNumberExponent)
+	minExponent := new(big.Int).Neg(maxExponent)
+	if big.NewInt(scale).Cmp(maxExponent) > 0 || big.NewInt(scale).Cmp(minExponent) < 0 {
 		return nil, strconv.ErrRange
 	}
 	numerator, ok := new(big.Int).SetString(p.digits, 10)
@@ -75,6 +81,13 @@ func (n numberLexeme) float64() (float64, error) {
 }
 
 func validateNumber(n string, typ TypeKind, limits Limits) error {
+	limits = normalizeLimits(limits)
+	if !validNumberLexeme(n) {
+		return strconv.ErrSyntax
+	}
+	if err := numberLimitError(n, limits); err != nil {
+		return err
+	}
 	lexeme := numberLexeme(n)
 	switch typ {
 	case TypeNumber:
@@ -114,6 +127,65 @@ func validateNumber(n string, typ TypeKind, limits Limits) error {
 		}
 	}
 	return nil
+}
+
+func numberLimitError(s string, limits Limits) error {
+	if numberDigitCount(s) > limits.MaxNumberDigits || !exponentMagnitudeWithin(s, limits.MaxNumberExponent) {
+		return strconv.ErrRange
+	}
+	return nil
+}
+
+func numberDigitCount(s string) int {
+	count := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			count++
+		}
+	}
+	return count
+}
+
+func exponentMagnitudeWithin(s string, max int64) bool {
+	index := strings.IndexAny(s, "eE")
+	if index < 0 {
+		return true
+	}
+	exponent := s[index+1:]
+	if len(exponent) > 0 && (exponent[0] == '+' || exponent[0] == '-') {
+		exponent = exponent[1:]
+	}
+	first := -1
+	digits := 0
+	for i := 0; i < len(exponent); i++ {
+		if exponent[i] == '_' {
+			continue
+		}
+		if first < 0 && exponent[i] != '0' {
+			first = i
+		}
+		if first >= 0 {
+			digits++
+		}
+	}
+	if first < 0 {
+		return true
+	}
+	maxText := strconv.FormatInt(max, 10)
+	if digits != len(maxText) {
+		return digits < len(maxText)
+	}
+	position := 0
+	for i := first; i < len(exponent); i++ {
+		if exponent[i] == '_' {
+			continue
+		}
+		if exponent[i] != maxText[position] {
+			return exponent[i] < maxText[position]
+		}
+		position++
+	}
+	return true
 }
 
 func validNumberLexeme(s string) bool {
@@ -197,4 +269,15 @@ func decimalPartsFor(s string) (decimalParts, error) {
 	scale := new(big.Int).SetInt64(int64(fracDigits - trailing))
 	scale.Sub(scale, exponent)
 	return decimalParts{negative: negative, digits: digits, scale: scale}, nil
+}
+
+func decimalPartsForWithLimits(s string, limits Limits) (decimalParts, error) {
+	if !validNumberLexeme(s) {
+		return decimalParts{}, strconv.ErrSyntax
+	}
+	limits = normalizeLimits(limits)
+	if err := numberLimitError(s, limits); err != nil {
+		return decimalParts{}, err
+	}
+	return decimalPartsFor(s)
 }

@@ -65,6 +65,7 @@ const (
 	CodeUnknownStruct    DiagnosticCode = "TLPS4002"
 	CodeUnknownReference DiagnosticCode = "TLPS4003"
 	CodeDefaultTarget    DiagnosticCode = "TLPS4004"
+	CodeReservedName     DiagnosticCode = "TLPS4005"
 
 	CodeInference      DiagnosticCode = "TLPS5001"
 	CodeEmptyInference DiagnosticCode = "TLPS5002"
@@ -134,6 +135,7 @@ type Diagnostic struct {
 	Line         int
 	Column       int
 	Path         string
+	Origin       string
 	Related      []RelatedSpan
 	RelatedSpans []RelatedSpan
 	Cause        error
@@ -150,7 +152,7 @@ func Diagnostics(err error) []Diagnostic {
 		return nil
 	}
 	if carrier, ok := err.(interface{ Diagnostics() []Diagnostic }); ok {
-		return carrier.Diagnostics()
+		return copyDiagnostics(carrier.Diagnostics())
 	}
 	var diagnosticErr *DiagnosticError
 	if errors.As(err, &diagnosticErr) {
@@ -159,8 +161,30 @@ func Diagnostics(err error) []Diagnostic {
 	return nil
 }
 
-// DiagnosticOf extracts the first diagnostic from an error.
+func copyDiagnostics(source []Diagnostic) []Diagnostic {
+	if source == nil {
+		return nil
+	}
+	result := make([]Diagnostic, len(source))
+	for i, diagnostic := range source {
+		result[i] = diagnostic
+		result[i].Related = append([]RelatedSpan(nil), diagnostic.Related...)
+		result[i].RelatedSpans = append([]RelatedSpan(nil), diagnostic.RelatedSpans...)
+	}
+	return result
+}
+
+// DiagnosticOf extracts the primary diagnostic from an error. Aggregated parser
+// errors may select a preferred primary while Diagnostics preserves discovery
+// order for the complete record list.
 func DiagnosticOf(err error) (Diagnostic, bool) {
+	if carrier, ok := err.(interface {
+		primaryDiagnostic() (Diagnostic, bool)
+	}); ok {
+		if diagnostic, ok := carrier.primaryDiagnostic(); ok {
+			return diagnostic, true
+		}
+	}
 	diagnostics := Diagnostics(err)
 	if len(diagnostics) == 0 {
 		return Diagnostic{}, false
@@ -179,6 +203,7 @@ type DiagnosticError struct {
 	code     DiagnosticCode
 	phase    DiagnosticPhase
 	path     string
+	origin   string
 	related  []RelatedSpan
 	severity DiagnosticSeverity
 }
@@ -218,6 +243,7 @@ func (e *DiagnosticError) Diagnostic() Diagnostic {
 		Line:         span.Start.Line,
 		Column:       span.Start.Column,
 		Path:         e.path,
+		Origin:       e.origin,
 		Related:      related,
 		RelatedSpans: append([]RelatedSpan(nil), related...),
 		Cause:        e.cause,
@@ -281,6 +307,14 @@ func inferDiagnosticMetadata(cause error, message string) (DiagnosticCode, Diagn
 			return CodeDuplicateUnionBranch, PhaseResolution
 		case errors.Is(cause, ErrUnknownType):
 			return CodeUnknownType, PhaseResolution
+		case errors.Is(cause, ErrUnknownReference):
+			return CodeUnknownReference, PhaseResolution
+		case errors.Is(cause, ErrReservedName):
+			return CodeReservedName, PhaseResolution
+		case errors.Is(cause, ErrDefaultTarget):
+			return CodeDefaultTarget, PhaseResolution
+		case errors.Is(cause, ErrDefaultNotFinal):
+			return CodeDefaultTarget, PhaseResolution
 		case errors.Is(cause, ErrUnknownStruct):
 			return CodeUnknownStruct, PhaseResolution
 		case errors.Is(cause, ErrUnknownField):
@@ -307,6 +341,8 @@ func inferDiagnosticMetadata(cause error, message string) (DiagnosticCode, Diagn
 			return CodeUnionNoMatch, PhaseValidation
 		case errors.Is(cause, ErrInvalidDiscriminator), errors.Is(cause, ErrUnknownDiscriminator), errors.Is(cause, ErrDiscriminatorMismatch):
 			return CodeDiscriminator, PhaseValidation
+		case errors.Is(cause, ErrDiagnosticLimit):
+			return CodeDiagnosticTruncated, PhaseValidation
 		}
 	}
 	lower := strings.ToLower(message)
@@ -406,6 +442,7 @@ func inputLimitDiagnostic() error {
 		msg:      "input exceeds configured limit",
 		code:     CodeInputLimit,
 		phase:    PhaseSyntax,
+		origin:   "limit",
 		severity: SeverityError,
 	}
 }
@@ -415,6 +452,42 @@ func outputLimitDiagnostic() error {
 		msg:      "output byte limit exceeded",
 		code:     CodeOutputLimit,
 		phase:    PhaseEncoding,
+		origin:   "encoder",
+		severity: SeverityError,
+	}
+}
+
+func encodingDiagnostic(err error) error {
+	if err == nil {
+		return nil
+	}
+	if _, ok := DiagnosticOf(err); ok {
+		return err
+	}
+	message := strings.TrimPrefix(err.Error(), "tlps: ")
+	return &DiagnosticError{
+		msg:      message,
+		cause:    err,
+		code:     CodeEncoding,
+		phase:    PhaseEncoding,
+		origin:   "encoder",
+		severity: SeverityError,
+	}
+}
+
+func writerDiagnostic(err error) error {
+	if err == nil {
+		return nil
+	}
+	if _, ok := DiagnosticOf(err); ok {
+		return err
+	}
+	return &DiagnosticError{
+		msg:      err.Error(),
+		cause:    err,
+		code:     CodeWriter,
+		phase:    PhaseEncoding,
+		origin:   "encoder",
 		severity: SeverityError,
 	}
 }
@@ -451,6 +524,8 @@ var (
 	ErrDuplicateEnumMember  = errors.New("duplicate enum member")
 
 	ErrUnknownType            = errors.New("unknown type")
+	ErrUnknownReference       = errors.New("unknown constant reference")
+	ErrReservedName           = errors.New("reserved declaration name")
 	ErrTypeArity              = errors.New("invalid type argument arity")
 	ErrTypeDepth              = errors.New("type expression depth exceeded")
 	ErrTypeMismatch           = errors.New("type mismatch")
@@ -466,4 +541,7 @@ var (
 	ErrInvalidDiscriminator   = errors.New("invalid union discriminator")
 	ErrUnknownDiscriminator   = errors.New("unknown union discriminator branch")
 	ErrDiscriminatorMismatch  = errors.New("union discriminator does not match value")
+	ErrDiagnosticLimit        = errors.New("diagnostic limit exceeded")
+	ErrDefaultTarget          = errors.New("invalid default target")
+	ErrDefaultNotFinal        = errors.New("default declaration is not final")
 )

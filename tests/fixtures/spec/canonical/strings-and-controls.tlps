@@ -1,0 +1,2 @@
+const text = "\u0000\b\f\n\r\t\"\\/\u001f café";
+const object = {"default": "reserved", "lib-a": "ok", plain: 2, "control\u0001": "line\n",};

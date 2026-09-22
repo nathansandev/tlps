@@ -143,6 +143,12 @@ func (t *Type) IsMixed() bool { return t != nil && t.mixed }
 // RequiresDiscriminator reports whether object values validated against this
 // union must carry the contextual "$type" metadata key.
 func (t *Type) RequiresDiscriminator() bool {
+	for t != nil && t.kind == TypeAlias {
+		if t.requiresDiscriminator {
+			return true
+		}
+		t = t.underlying
+	}
 	return t != nil && t.kind == TypeUnion && t.requiresDiscriminator
 }
 
