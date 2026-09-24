@@ -14,6 +14,7 @@ coverage.html
 
 # Native build directories
 /c/build/
+/c/build-sanitize/
 /cpp/build/
 /rust/target/
 

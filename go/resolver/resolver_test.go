@@ -97,7 +97,7 @@ func firstDiagnostic(t *testing.T, err error) Diagnostic {
 }
 
 func TestResolveNestedDiagnosticSpans(t *testing.T) {
-	// Nested type-mismatch is intentionally attributed to the parent container
+	// Nested non-string type-mismatch is attributed to the parent container
 	// opening delimiter (shared type-mismatch fixture: offset of '[').
 	const typeMismatchSrc = "const x: array<string> = [1];"
 	_, err := resolveSource(t, typeMismatchSrc)
@@ -158,6 +158,47 @@ func TestResolveNestedDiagnosticSpans(t *testing.T) {
 	refStart := strings.Index(unknownRefSrc, "missing")
 	if d.Span.Start != refStart || d.Pos.Offset != refStart {
 		t.Fatalf("unknown-name span/pos = %+v/%+v, want reference at %d", d.Span, d.Pos, refStart)
+	}
+}
+
+func TestResolveArrayIndexDiagnosticPath(t *testing.T) {
+	// Resolver keeps const-relative paths; document publication adds /values/.
+	const src = `const values: array<int32> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, "bad"];`
+	_, err := resolveSource(t, src)
+	if err == nil {
+		t.Fatal("expected array element type-mismatch")
+	}
+	d := firstDiagnostic(t, err)
+	if d.Kind != DiagTypeMismatch {
+		t.Fatalf("kind = %q, want %q", d.Kind, DiagTypeMismatch)
+	}
+	if d.Path != "values/10" {
+		t.Fatalf("path = %q, want %q", d.Path, "values/10")
+	}
+	// Shared fixture points at the first content byte inside the quotes, not
+	// the opening quote and not the array '['.
+	content := strings.Index(src, `"bad"`) + 1
+	if d.Span.Start != content || d.Pos.Offset != content {
+		t.Fatalf("array-index span/pos = %+v/%+v, want string content at %d", d.Span, d.Pos, content)
+	}
+
+	// Unrelated nested field paths stay const-relative without a duplicated
+	// /values root segment.
+	const fieldSrc = "struct Point { x: int32; }\nconst pts: array<Point> = [Point{y = 1}];"
+	_, err = resolveSource(t, fieldSrc)
+	if err == nil {
+		t.Fatal("expected nested unknown-field")
+	}
+	d = firstDiagnostic(t, err)
+	if d.Kind != DiagUnknownField {
+		t.Fatalf("kind = %q, want %q", d.Kind, DiagUnknownField)
+	}
+	if d.Path != "pts/0/y" {
+		t.Fatalf("field path = %q, want %q", d.Path, "pts/0/y")
+	}
+	fieldStart := strings.LastIndexByte(fieldSrc, 'y')
+	if d.Span.Start != fieldStart || d.Pos.Offset != fieldStart {
+		t.Fatalf("unknown-field span/pos = %+v/%+v, want field 'y' at %d", d.Span, d.Pos, fieldStart)
 	}
 }
 

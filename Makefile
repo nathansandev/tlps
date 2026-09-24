@@ -8,7 +8,7 @@ CPP_BUILD_DIR := cpp/build
 
 .DEFAULT_GOAL := test
 
-.PHONY: all build build-all build-go build-c build-cpp build-rust
+.PHONY: all build build-all build-go build-c build-c-spec build-cpp build-rust
 all: test
 
 build: build-all
@@ -22,6 +22,10 @@ build-c:
 	$(CMAKE) -S c -B $(C_BUILD_DIR) -DCMAKE_BUILD_TYPE=Release
 	$(CMAKE) --build $(C_BUILD_DIR)
 
+build-c-spec:
+	$(CMAKE) -S c -B $(C_BUILD_DIR) -DCMAKE_BUILD_TYPE=Debug
+	$(CMAKE) --build $(C_BUILD_DIR) --target tlps_spec_runner_selftest tlps_fuzz_replay_test tlps_spec_all_test tlps_spec_syntax_test
+
 build-cpp:
 	$(CMAKE) -S cpp -B $(CPP_BUILD_DIR) -DCMAKE_BUILD_TYPE=Release
 	$(CMAKE) --build $(CPP_BUILD_DIR)
@@ -29,7 +33,7 @@ build-cpp:
 build-rust:
 	@if test -f rust/Cargo.toml; then cargo build --manifest-path rust/Cargo.toml; fi
 
-.PHONY: test test-all test-go test-c test-cpp test-rust test-short test-coverage
+.PHONY: test test-all test-go test-c test-c-spec test-cpp test-rust test-short test-coverage
 test: test-all
 
 test-all: test-go test-c test-cpp test-rust
@@ -41,6 +45,9 @@ test-c:
 	$(CMAKE) -S c -B $(C_BUILD_DIR) -DCMAKE_BUILD_TYPE=Debug
 	$(CMAKE) --build $(C_BUILD_DIR)
 	ctest --test-dir $(C_BUILD_DIR) --output-on-failure
+
+test-c-spec: build-c-spec
+	ctest --test-dir $(C_BUILD_DIR) -R '^(tlps_spec_runner_selftest|tlps_fuzz_replay|tlps_spec_all|tlps_spec_syntax)$$' --output-on-failure
 
 test-cpp:
 	$(CMAKE) -S cpp -B $(CPP_BUILD_DIR) -DCMAKE_BUILD_TYPE=Debug
@@ -79,7 +86,9 @@ help:
 		'tlps - Typed Language for Portable Schemas' \
 		'' \
 		'build          Build all available implementations' \
+		'build-c-spec   Build the C specification and fuzz runners' \
 		'test           Test all available implementations' \
+		'test-c-spec    Run the C specification and fuzz runners' \
 		'test-short     Run short Go tests' \
 		'test-coverage  Run Go tests with coverage' \
 		'fmt            Format the Go implementation' \

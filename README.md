@@ -42,7 +42,9 @@ Shared specification fixtures live under `tests/fixtures/spec/valid/`,
 Shared fuzz inputs live under
 `tests/fixtures/fuzz/lexer/`, `tests/fixtures/fuzz/parser/`, and
 `tests/fixtures/fuzz/marshal/`. Parser seeds also exercise semantic validation.
-Native harnesses remain inside their implementation directories.
+Native harnesses remain inside their implementation directories. See the
+[shared fixture contract](tests/fixtures/README.md) for companion formats,
+runner ownership, and fixture maintenance.
 
 The root `Makefile` orchestrates Go, CMake, and Cargo when the corresponding
 implementation is available:
@@ -57,6 +59,30 @@ make vet
 Go source and tests are under `go/`, with module path
 `github.com/nathansandev/tlps/go`. C and C++ use `c/CMakeLists.txt` and
 `cpp/CMakeLists.txt` respectively.
+
+### C API
+
+The C implementation exposes the stable ABI through seven installed headers
+under `c/include/tlps/`. A C consumer creates a `Tlps_Context`, parses a memory
+or callback input with `Tlps_Document_ParseMemory` or
+`Tlps_Document_ParseCallback`, inspects borrowed values through
+`Tlps_Document_Value` and `Tlps_Value_*`, then releases the document before its
+context. Views are not NUL terminated and become invalid when their owner is
+released.
+
+`Tlps_Value_CopyNumber` returns an exact lexeme in an owned buffer released by
+`Tlps_Allocator_ReleaseBuffer`. Canonical output is available through
+`Tlps_Document_EncodeCanonical` or the owned `Tlps_EncodedBuffer` path. The
+optional callback conversion API is C-only, lives under `c/internal/`, and is
+not installed or part of the stable ABI.
+
+The complete API example is `c/examples/basic.c`, with checked output in
+`c/examples/expected/basic.stdout`. Build and test the C implementation with
+the CMake commands in `c/README.md`. The C ABI, supported headers, ownership
+rules, and compatibility guarantees are documented in
+[`docs/c-abi.md`](docs/c-abi.md). Language conformance integration uses the
+shared fixtures under `tests/fixtures/spec/`; native runners live with each
+implementation.
 
 ---
 
@@ -456,4 +482,4 @@ Creates an encoder that writes to an output stream.
 
 ---
 
-Last reviewed: 2026-09-03
+Last reviewed: 2026-09-22

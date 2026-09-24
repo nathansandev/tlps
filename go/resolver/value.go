@@ -233,14 +233,13 @@ func (r *resolver) resolveValue(node *ast.Value, expected *TypeRecord, path stri
 		v.Category, v.Children = CategoryArray, make([]*Value, 0, len(node.Elements))
 		childExpected := arrayElement(expected)
 		for i, child := range node.Elements {
-			value, err := r.resolveValue(child, childExpected, fmt.Sprintf("%s/%d", path, i))
+			value, err := r.resolveValue(child, childExpected, joinValuePath(path, fmt.Sprintf("%d", i)))
 			if err != nil {
 				// Element failures during typed resolve never reach validateValue's
 				// container repositioning. Type-mismatch only is moved to the array
-				// literal opening bracket (shared fixture); other kinds keep the
-				// child span (numeric-range, unknown-name, unknown-field, ...).
-				// Return a fresh DiagnosticsError snapshot: problem() copies
-				// diagnostics before this parent-span adjustment.
+				// literal opening bracket (shared type-mismatch fixture); string
+				// element mismatches keep their content anchor (array-index path
+				// fixtures). Other kinds keep the child span.
 				r.repositionLast(node.Span)
 				return nil, r.err()
 			}
@@ -295,8 +294,10 @@ func (r *resolver) resolveEntries(out *Value, entries []*ast.Entry, element *Typ
 	for _, source := range entries {
 		if source == nil || source.Err != "" || source.Kind == ast.EntryError { return r.problem(DiagMalformed, PhaseSyntax, entrySpan(source), path, "malformed object entry") }
 		if len([]byte(source.Key)) > r.limits.MaxStringBytes { return r.problem(DiagLimit, PhaseResolution, source.KeySpan, path, "object key length exceeds configured limit") }
-		if _, exists := out.QuotedKeys[source.Key]; exists || contains(out.Keys, source.Key) { return r.problem(DiagDuplicateKey, PhaseValidation, source.KeySpan, path+"/"+pathSegment(source.Key), "duplicate object key %q", source.Key) }
-		childPath := path + "/" + pathSegment(source.Key)
+		if _, exists := out.QuotedKeys[source.Key]; exists || contains(out.Keys, source.Key) {
+			return r.problem(DiagDuplicateKey, PhaseValidation, source.KeySpan, joinValuePath(path, pathSegment(source.Key)), "duplicate object key %q", source.Key)
+		}
+		childPath := joinValuePath(path, pathSegment(source.Key))
 		value, err := r.resolveValue(source.Value, element, childPath)
 		if err != nil {
 			// Fresh snapshot after optional type-mismatch container reposition.
@@ -350,7 +351,7 @@ func (r *resolver) resolveStructValue(node *ast.Value, expected *TypeRecord, pat
 		}
 		length := int64(len([]byte(field.Name)))
 		if length > int64(r.limits.MaxStringBytes) || keyBytes > r.limits.MaxKeyBytes-length {
-			return nil, r.problem(DiagLimit, PhaseResolution, field.NameSpan, path+"/"+pathSegment(field.Name), "object key byte limit exceeded")
+			return nil, r.problem(DiagLimit, PhaseResolution, field.NameSpan, joinValuePath(path, pathSegment(field.Name)), "object key byte limit exceeded")
 		}
 		keyBytes += length
 	}
@@ -370,7 +371,7 @@ func (r *resolver) resolveStructValue(node *ast.Value, expected *TypeRecord, pat
 		}
 		length := int64(len([]byte(source.Key)))
 		if length > int64(r.limits.MaxStringBytes) || keyBytes > r.limits.MaxKeyBytes-length {
-			return nil, r.problem(DiagLimit, PhaseResolution, source.KeySpan, path+"/"+pathSegment(source.Key), "object key byte limit exceeded")
+			return nil, r.problem(DiagLimit, PhaseResolution, source.KeySpan, joinValuePath(path, pathSegment(source.Key)), "object key byte limit exceeded")
 		}
 		keyBytes += length
 	}
@@ -378,10 +379,10 @@ func (r *resolver) resolveStructValue(node *ast.Value, expected *TypeRecord, pat
 	v := &Value{Category: CategoryObject, Span: node.Span, Pos: r.position(node.Span.Start), StructName: node.StructName, Forced: node.Forced, Origin: "struct instantiation", Path: path, State: state, SuppliedFields: make(map[string]bool), DefaultFields: make(map[string]*Value)}
 	for _, field := range def.Fields {
 		if field.Default == nil { continue }
-		value, err := r.cloneValueBudgetedChild(field.Default, field.Span, path+"/"+pathSegment(field.Name))
+		value, err := r.cloneValueBudgetedChild(field.Default, field.Span, joinValuePath(path, pathSegment(field.Name)))
 		if err != nil { return nil, err }
-		if expected == nil && field.Type != nil {
-			if err := r.validateValue(value, field.Type, path+"/"+pathSegment(field.Name)); err != nil {
+		if field.Type != nil {
+			if err := r.validateValue(value, field.Type, joinValuePath(path, pathSegment(field.Name))); err != nil {
 				return nil, err
 			}
 		}
@@ -396,14 +397,25 @@ func (r *resolver) resolveStructValue(node *ast.Value, expected *TypeRecord, pat
 	seen := make(map[string]lexer.Span)
 	for _, source := range node.Entries {
 		if source == nil || source.Err != "" || source.Kind == ast.EntryError { return nil, r.problem(DiagMalformed, PhaseSyntax, entrySpan(source), path, "malformed struct entry") }
-		if len([]byte(source.Key)) > r.limits.MaxStringBytes { return nil, r.problem(DiagLimit, PhaseResolution, source.KeySpan, path+"/"+pathSegment(source.Key), "object key length exceeds configured limit") }
-		if prior, exists := seen[source.Key]; exists { d := r.newDiagnostic(DiagDuplicateField, PhaseValidation, source.KeySpan, path+"/"+pathSegment(source.Key), "duplicate field %q in struct %q", source.Key, node.StructName); r.addRelated(d, prior, "first field"); return nil, r.err() }
+		if len([]byte(source.Key)) > r.limits.MaxStringBytes {
+			return nil, r.problem(DiagLimit, PhaseResolution, source.KeySpan, joinValuePath(path, pathSegment(source.Key)), "object key length exceeds configured limit")
+		}
+		if prior, exists := seen[source.Key]; exists {
+			d := r.newDiagnostic(DiagDuplicateField, PhaseValidation, source.KeySpan, joinValuePath(path, pathSegment(source.Key)), "duplicate field %q in struct %q", source.Key, node.StructName)
+			r.addRelated(d, prior, "first field")
+			return nil, r.err()
+		}
 		seen[source.Key] = source.KeySpan
 		field := findField(def, source.Key)
-		if field == nil && !node.Forced { return nil, r.problem(DiagUnknownField, PhaseValidation, source.KeySpan, path+"/"+pathSegment(source.Key), "field %q not defined in struct %q", source.Key, node.StructName) }
+		if field == nil && !node.Forced {
+			return nil, r.problem(DiagUnknownField, PhaseValidation, source.KeySpan, joinValuePath(path, pathSegment(source.Key)), "field %q not defined in struct %q", source.Key, node.StructName)
+		}
 		var fieldType *TypeRecord
 		if field != nil { fieldType = field.Type }
-		value, err := r.resolveValue(source.Value, fieldType, path+"/"+pathSegment(source.Key)); if err != nil { return nil, err }
+		value, err := r.resolveValue(source.Value, fieldType, joinValuePath(path, pathSegment(source.Key)))
+		if err != nil {
+			return nil, err
+		}
 		if field != nil && !field.ExplicitType {
 			value.DeclaredType = nil
 		}
@@ -415,7 +427,9 @@ func (r *resolver) resolveStructValue(node *ast.Value, expected *TypeRecord, pat
 		v.QuotedKeys[source.Key], v.KeySpans[source.Key] = source.KeyQuoted, source.KeySpan
 	}
 	for _, field := range def.Fields {
-		if field.Required && !v.SuppliedFields[field.Name] { return nil, r.problem(DiagMissingField, PhaseValidation, node.Span, path+"/"+pathSegment(field.Name), "missing required field %q in struct %s", field.Name, node.StructName) }
+		if field.Required && !v.SuppliedFields[field.Name] {
+			return nil, r.problem(DiagMissingField, PhaseValidation, node.Span, joinValuePath(path, pathSegment(field.Name)), "missing required field %q in struct %s", field.Name, node.StructName)
+		}
 		if field.Optional && !v.SuppliedFields[field.Name] && field.Default == nil { v.AbsentFields = append(v.AbsentFields, field.Name) }
 	}
 	v.Type, v.DynamicType = typ, typ
@@ -541,7 +555,32 @@ func (r *resolver) validateValue(v *Value, expected *TypeRecord, path string) er
 	return nil
 }
 
-func (r *resolver) typeMismatch(v *Value, expected *TypeRecord, path string) error { return r.problem(DiagTypeMismatch, PhaseValidation, v.Span, path, "value of category %s cannot be assigned to %s", v.Category, typeString(expected)) }
+func (r *resolver) typeMismatch(v *Value, expected *TypeRecord, path string) error {
+	span := typeMismatchSpan(r.source, v)
+	return r.problem(DiagTypeMismatch, PhaseValidation, span, path, "value of category %s cannot be assigned to %s", v.Category, typeString(expected))
+}
+
+// typeMismatchSpan anchors string mismatches on the first content byte inside
+// the quotes (shared array-index-diagnostic fixture). Other categories keep the
+// full value span so nested non-string mismatches can still move to the parent
+// container opening delimiter.
+func typeMismatchSpan(source []byte, v *Value) lexer.Span {
+	if v == nil {
+		return lexer.Span{}
+	}
+	span := v.Span
+	if v.Category != CategoryString || span.Empty() {
+		return span
+	}
+	start := span.Start
+	if start < len(source) && source[start] == '"' {
+		start++
+	}
+	if start > span.End {
+		start = span.End
+	}
+	return lexer.Span{Start: start, End: span.End}
+}
 
 type unionCandidate struct { typ *TypeRecord; name string; path []string }
 
@@ -711,19 +750,37 @@ func setValuePaths(value *Value, path string) {
 	}
 	value.Path = path
 	for index, child := range value.Children {
-		setValuePaths(child, fmt.Sprintf("%s/%d", path, index))
+		setValuePaths(child, joinValuePath(path, fmt.Sprintf("%d", index)))
 	}
 	for _, entry := range value.Entries {
 		if entry != nil {
-			setValuePaths(entry.Value, path+"/"+pathSegment(entry.Key))
+			setValuePaths(entry.Value, joinValuePath(path, pathSegment(entry.Key)))
 		}
 	}
 	for key, child := range value.DefaultFields {
-		setValuePaths(child, path+"/"+pathSegment(key))
+		setValuePaths(child, joinValuePath(path, pathSegment(key)))
 	}
 }
 
 func appendUnique(values []string, value string) []string { for _, current := range values { if current == value { return values } }; return append(values, value) }
+
+// joinValuePath appends a path segment without a leading slash when parent is
+// empty and without duplicating separators when parent already ends in '/'.
+func joinValuePath(parent, segment string) string {
+	switch {
+	case parent == "" && segment == "":
+		return ""
+	case parent == "":
+		return segment
+	case segment == "":
+		return parent
+	case strings.HasSuffix(parent, "/"):
+		return parent + segment
+	default:
+		return parent + "/" + segment
+	}
+}
+
 func pathSegment(value string) string {
 	if value == "" {
 		return "_"

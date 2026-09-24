@@ -212,11 +212,22 @@ func (r *resolver) repositionLast(span lexer.Span) {
 	// container opening delimiter (shared fixture expectation on '[' / '{').
 	// Numeric-range, unknown-field, unknown-name, unknown-reference, missing
 	// field, limit, and similar child errors must retain the child span.
-	if last.Kind != DiagTypeMismatch {
+	// String element type-mismatches keep their content-byte anchor so
+	// array-index path fixtures stay on the offending literal, not '['.
+	if last.Kind != DiagTypeMismatch || r.stringContentTypeMismatch(last.Span) {
 		return
 	}
 	last.Span = span
 	last.Pos = r.position(span.Start)
+}
+
+// stringContentTypeMismatch reports whether span already points at the first
+// content byte of a quoted string (previous source byte is the opening quote).
+func (r *resolver) stringContentTypeMismatch(span lexer.Span) bool {
+	if r == nil || span.Start <= 0 || span.Start > len(r.source) {
+		return false
+	}
+	return r.source[span.Start-1] == '"'
 }
 
 func (r *resolver) position(offset int) lexer.Position {
@@ -325,7 +336,9 @@ func (r *resolver) declaration(index int, d *ast.Declaration) error {
 		if declared != nil && effectiveOptional(declared) { return r.problem(DiagInvalidOptional, PhaseValidation, d.NameSpan, "", "optional type is only valid for struct fields") }
 		if declared != nil && invalidOptionalNested(declared) { return r.problem(DiagInvalidOptional, PhaseValidation, d.NameSpan, "", "optional may only be the outermost type of a struct field") }
 		record.DeclaredType = declared
-		value, err := r.resolveValue(d.Value, declared, "/values/"+pathSegment(d.Name))
+		// Const-relative diagnostic paths (name, name/0, name/key). Document
+		// publication adds the /values/ root in the materializer.
+		value, err := r.resolveValue(d.Value, declared, pathSegment(d.Name))
 		if err != nil { return err }
 		record.Value, record.InferredType = value, value.Type
 		if declared != nil { record.InferredType = value.Type }

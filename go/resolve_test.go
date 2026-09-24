@@ -234,6 +234,104 @@ func TestLayeredPipelineRepresentativeDiagnostics(t *testing.T) {
 	}
 }
 
+func TestLayeredPipelineDiagnosticPathMaterialization(t *testing.T) {
+	tests := []struct {
+		name       string
+		source     string
+		wantPath   string
+		wantOffset int
+	}{
+		{
+			name:       "root numeric range keeps values root",
+			source:     `const x: uint8 = 256;`,
+			wantPath:   "/values/x",
+			wantOffset: strings.Index(`const x: uint8 = 256;`, "256"),
+		},
+		{
+			name:       "forward reference keeps values root",
+			source:     `const copy = later; const later = 1;`,
+			wantPath:   "/values/copy",
+			wantOffset: strings.Index(`const copy = later; const later = 1;`, "later"),
+		},
+		{
+			name:       "nested struct field keeps values root",
+			source:     "struct Point { x: int32; }\nconst p = Point{z = 1};",
+			wantPath:   "/values/p/z",
+			wantOffset: strings.LastIndex("struct Point { x: int32; }\nconst p = Point{z = 1};", "z"),
+		},
+		{
+			name:       "shared array-index diagnostic keeps values root",
+			source:     `const values: array<int32> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, "bad"];`,
+			wantPath:   "/values/values/10",
+			wantOffset: strings.Index(`const values: array<int32> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, "bad"];`, `"bad"`) + 1,
+		},
+		{
+			name:       "array type mismatch materializes document path",
+			source:     `const items: array<int32> = [true];`,
+			wantPath:   "/values/items/0",
+			wantOffset: strings.Index(`const items: array<int32> = [true];`, `[`),
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := ParseWithLimits([]byte(test.source), DefaultLimits())
+			if err == nil {
+				t.Fatal("expected diagnostic")
+			}
+			diagnostic, ok := DiagnosticOf(err)
+			if !ok {
+				t.Fatalf("missing diagnostic: %v", err)
+			}
+			if diagnostic.Path != test.wantPath {
+				t.Fatalf("diagnostic path = %q, want %q", diagnostic.Path, test.wantPath)
+			}
+			if diagnostic.PrimarySpan.Start.Offset != test.wantOffset {
+				t.Fatalf("diagnostic offset = %d, want %d", diagnostic.PrimarySpan.Start.Offset, test.wantOffset)
+			}
+		})
+	}
+}
+
+// Nested non-string mismatches point at the array '[', while string array
+// elements keep the document-rooted path and first-content-byte anchor.
+func TestLayeredPipelineArrayTypeMismatchAnchors(t *testing.T) {
+	const typeMismatchSrc = `const x: array<string> = [1];`
+	_, err := ParseWithLimits([]byte(typeMismatchSrc), DefaultLimits())
+	if err == nil {
+		t.Fatal("expected type-mismatch diagnostic")
+	}
+	diagnostic, ok := DiagnosticOf(err)
+	if !ok || diagnostic.Code != CodeTypeMismatch {
+		t.Fatalf("diagnostic = %#v, want type-mismatch", diagnostic)
+	}
+	bracket := strings.IndexByte(typeMismatchSrc, '[')
+	if diagnostic.PrimarySpan.Start.Offset != bracket ||
+		diagnostic.PrimarySpan.Start.Line != 1 ||
+		diagnostic.PrimarySpan.Start.Column != bracket+1 {
+		t.Fatalf("type-mismatch position = %#v, want '[' at offset %d", diagnostic.PrimarySpan.Start, bracket)
+	}
+
+	const arrayIndexSrc = `const values: array<int32> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, "bad"];`
+	_, err = ParseWithLimits([]byte(arrayIndexSrc), DefaultLimits())
+	if err == nil {
+		t.Fatal("expected array-index type-mismatch diagnostic")
+	}
+	diagnostic, ok = DiagnosticOf(err)
+	if !ok || diagnostic.Code != CodeTypeMismatch {
+		t.Fatalf("diagnostic = %#v, want type-mismatch", diagnostic)
+	}
+	if diagnostic.Path != "/values/values/10" {
+		t.Fatalf("path = %q, want %q", diagnostic.Path, "/values/values/10")
+	}
+	content := strings.Index(arrayIndexSrc, `"bad"`) + 1
+	if diagnostic.PrimarySpan.Start.Offset != content ||
+		diagnostic.PrimarySpan.Start.Line != 1 ||
+		diagnostic.PrimarySpan.Start.Column != content+1 {
+		t.Fatalf("array-index position = %#v, want content at offset %d", diagnostic.PrimarySpan.Start, content)
+	}
+}
+
 // Spec fixtures for string lexical errors (unknown-escape, surrogate-escape,
 // out-of-range-escape, invalid-numeric-escape, unescaped-control) point at the
 // opening quote, not the interior offending byte. Keep this root test aligned.

@@ -357,6 +357,23 @@ func (m *rootMaterializer) enumOf(source *resolver.EnumRecord) *enumDefinition {
 	return result
 }
 
+// materializeValuePath publishes resolver value paths into the document model.
+// Const-relative paths receive the document's /values/ root, while schema-rooted
+// /types/ paths remain unchanged.
+func materializeValuePath(path string) string {
+	if path == "" {
+		return ""
+	}
+	if strings.HasPrefix(path, "/values/") || strings.HasPrefix(path, "/types/") {
+		return path
+	}
+	return "/values/" + path
+}
+
+func materializeDiagnosticPath(_ []byte, diagnostic resolverDiagnostic) string {
+	return materializeValuePath(diagnostic.path)
+}
+
 func (m *rootMaterializer) valueOf(source *resolver.Value) *valueRecord {
 	if source == nil {
 		return nil
@@ -388,7 +405,7 @@ func (m *rootMaterializer) valueOf(source *resolver.Value) *valueRecord {
 		unionDiscriminator:    source.Discriminator,
 		unionDiscriminatorPos: m.position(source.DiscriminatorPos),
 		floatBits:             source.FloatBits,
-		path:                  source.Path,
+		path:                  materializeValuePath(source.Path),
 	}
 	// Memoize before descending to preserve any shared resolver value graph.
 	m.values[source] = result
@@ -723,7 +740,7 @@ func rootDiagnosticError(source []byte, diagnostic resolverDiagnostic) *Diagnost
 		cause:    cause,
 		code:     code,
 		phase:    phase,
-		path:     diagnostic.path,
+		path:     materializeDiagnosticPath(source, diagnostic),
 		origin:   diagnostic.origin,
 		related:  related,
 		severity: SeverityError,

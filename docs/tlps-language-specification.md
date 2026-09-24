@@ -18,6 +18,10 @@ assignment.
 The grammar is normative. The semantic rules and tables in this document are
 normative unless they explicitly describe a host-language API.
 
+Shared conformance fixture groups and companion-file formats are documented in
+the [shared fixture contract](../tests/fixtures/README.md). Fixtures exercise
+the contract; they do not supersede this specification.
+
 ## Notation
 
 The grammar uses EBNF:
