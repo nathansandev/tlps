@@ -1,7 +1,0 @@
-host=localhost
-port=8080
-default=localhost
-canonical:
-const host = "localhost";
-const port = 8080;
-default host;

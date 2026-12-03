@@ -164,10 +164,11 @@ each implementation's own runner and public implementation. The Go runner at
 `go/tests/spec/runner.go` discovers all four specification groups and is run
 with `go -C go test -race -count=1 ./...`. The C runner and fixture discovery
 are under `c/tests/spec/`; run its focused fixture suite with
-`make test-c-spec`. The C++ and Rust directories contain `tests/spec/README.md`
-describing their intended native ownership; this tree does not currently
-contain their specification runner source. Do not treat that ownership note
-as evidence that those runners execute the fixtures.
+`make test-c-spec`. The C++ specification runner is at
+`cpp/tests/spec/runner.cpp` and consumes the repository-root shared fixtures
+under `tests/fixtures/spec/` directly; no C++ fixture copies are used. The Rust
+directory contains `tests/spec/README.md` describing its intended native
+ownership.
 
 Discovery must fail on a missing source or required companion, unsupported
 companion/file, invalid fixture layout, or an empty discovered group. The Go
@@ -204,4 +205,4 @@ contract mismatch in the normative specification and all affected
 implementations before treating it as accepted behavior. Do not infer a new
 language rule from one implementation's output.
 
-Last reviewed: 2026-09-23
+Last reviewed: 2026-10-31

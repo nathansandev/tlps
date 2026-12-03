@@ -5,6 +5,9 @@ GO_DIR := go
 CMAKE := cmake
 C_BUILD_DIR := c/build
 CPP_BUILD_DIR := cpp/build
+CLANG_FORMAT ?= clang-format
+CPP_FORMAT_DIRS := cpp/ast cpp/examples cpp/fuzz cpp/include cpp/internal cpp/lexer cpp/parser cpp/resolver cpp/tests
+CPP_FORMAT_FILES := $(wildcard cpp/*.cpp cpp/*.hpp cpp/*.h) $(shell find $(CPP_FORMAT_DIRS) -type f \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) -print)
 
 .DEFAULT_GOAL := test
 
@@ -64,9 +67,23 @@ test-coverage:
 	$(GO) -C $(GO_DIR) test -race -coverprofile=../coverage.out -covermode=atomic ./...
 	$(GO) -C $(GO_DIR) tool cover -html=../coverage.out -o ../coverage.html
 
-.PHONY: fmt vet staticcheck check clean help
+.PHONY: fmt fmt-cpp check-cpp-format vet staticcheck check clean help
 fmt:
 	$(GO) -C $(GO_DIR) fmt ./...
+
+fmt-cpp:
+	@if ! command -v "$(CLANG_FORMAT)" >/dev/null 2>&1; then \
+		printf '%s\n' 'clang-format is required for fmt-cpp' >&2; \
+		exit 127; \
+	fi
+	$(CLANG_FORMAT) -i $(CPP_FORMAT_FILES)
+
+check-cpp-format:
+	@if ! command -v "$(CLANG_FORMAT)" >/dev/null 2>&1; then \
+		printf '%s\n' 'clang-format is required for check-cpp-format' >&2; \
+		exit 127; \
+	fi
+	$(CLANG_FORMAT) --dry-run --Werror $(CPP_FORMAT_FILES)
 
 vet:
 	$(GO) -C $(GO_DIR) vet ./...
@@ -92,6 +109,8 @@ help:
 		'test-short     Run short Go tests' \
 		'test-coverage  Run Go tests with coverage' \
 		'fmt            Format the Go implementation' \
+		'fmt-cpp        Format the C++ implementation, tests, fuzzers, and examples' \
+		'check-cpp-format Check C++ formatting without modifying files' \
 		'vet            Run Go vet' \
 		'staticcheck    Run Go static analysis' \
 		'check          Run formatting, vet, and tests' \

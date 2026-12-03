@@ -46,13 +46,14 @@ and is not part of the supported ABI.
 
 ## Example
 
-`examples/basic.c` demonstrates parsing named values, selecting the final
-default value, reading exact text and number views, and emitting canonical
-bytes. Its checked output is in `examples/expected/basic.stdout`. The example
-is registered as `tlps_c_example`.
+`examples/basic.c` is a standalone, runnable demo. It demonstrates parsing
+named values, selecting the final default value, reading exact text and number
+views, and emitting canonical bytes. Examples are user-facing programs, not
+tests, and do not consume shared test fixtures.
 
-The language-conformance CTest entries consume the shared specification
-fixtures directly. The C ABI tests remain in `tests/api/abi_test.c`; the
-shared fixture contract is described in `../tests/fixtures/README.md`.
+Tests independently exercise C implementation behavior. The language-
+conformance CTest entries consume the shared specification fixtures directly;
+the C ABI tests remain in `tests/api/abi_test.c`. The shared fixture contract
+is described in `../tests/fixtures/README.md`.
 
-Last reviewed: 2026-09-24
+Last reviewed: 2026-10-31

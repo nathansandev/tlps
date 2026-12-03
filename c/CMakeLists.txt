@@ -290,7 +290,6 @@ add_executable(tlps_c_example examples/basic.c)
 target_link_libraries(tlps_c_example PRIVATE tlps_c)
 target_include_directories(tlps_c_example PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 tlps_enable_warnings(tlps_c_example)
-add_test(NAME tlps_c_example COMMAND tlps_c_example)
 
 # Guard: conversion convenience header must never enter the installed set.
 list(FIND TLPS_PUBLIC_HEADERS "include/tlps/convert.h" TLPS_CONVERT_PUBLIC_INDEX)

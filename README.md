@@ -76,13 +76,13 @@ released.
 optional callback conversion API is C-only, lives under `c/internal/`, and is
 not installed or part of the stable ABI.
 
-The complete API example is `c/examples/basic.c`, with checked output in
-`c/examples/expected/basic.stdout`. Build and test the C implementation with
-the CMake commands in `c/README.md`. The C ABI, supported headers, ownership
-rules, and compatibility guarantees are documented in
-[`docs/c-abi.md`](docs/c-abi.md). Language conformance integration uses the
-shared fixtures under `tests/fixtures/spec/`; native runners live with each
-implementation.
+The runnable C demo is `c/examples/basic.c`. Examples are standalone,
+user-facing programs: they do not consume shared test fixtures and are not used
+as tests. Tests independently exercise each implementation's behavior, using
+the shared fixtures under `tests/fixtures/spec/` where supported. The C ABI,
+supported headers, ownership rules, and compatibility guarantees are
+documented in [`docs/c-abi.md`](docs/c-abi.md). See the C and C++ implementation
+READMEs for their test organization.
 
 ---
 
@@ -482,4 +482,4 @@ Creates an encoder that writes to an output stream.
 
 ---
 
-Last reviewed: 2026-09-22
+Last reviewed: 2026-10-31
